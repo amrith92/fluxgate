@@ -60,7 +60,9 @@ results do not establish adversarial worst-case bounds, fairness, or p99 latency
 - Independent class partitions reserve rate and burst without raw-demand-based lending.
   Unknown identities fall into an explicitly configured class; trusted classification
   and an isolated policy ledger are required.
-- Request-local HMAC reuse, deduplicated sorted transaction targets, striped locks,
+- Request-local HMAC reuse from an initialized service-bound prototype (provider
+  fallback, no retained thread-local secrets), allocation-light numeric IPv4 parsing,
+  deduplicated sorted transaction targets, striped locks,
   lock-free per-attempt telemetry between rollovers, and concurrent composition tests.
 - JMH admission smoke added to Java 21 CI, covering hot, unique and composite
   paths (including the API facade and HMAC) with GC, throughput/goodput and sampled

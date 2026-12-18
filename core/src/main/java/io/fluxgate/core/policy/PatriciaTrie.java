@@ -63,7 +63,9 @@ final class PatriciaTrie {
             return null;
         }
         try {
-            return InetAddress.getByAddress(parse(ip)).getHostAddress();
+            byte[] address = parse(ip);
+            // Strict IPv4 parsing already enforces canonical decimal octets.
+            return ip.indexOf(':') < 0 ? ip : InetAddress.getByAddress(address).getHostAddress();
         } catch (UnknownHostException | IllegalArgumentException e) {
             return null;
         }
@@ -74,8 +76,12 @@ final class PatriciaTrie {
             throw new IllegalArgumentException("invalid IP literal");
         }
         if (ip.indexOf(':') >= 0) {
-            if (!ip.matches("[0-9a-fA-F:.]+")) {
-                throw new IllegalArgumentException("invalid IPv6 literal");
+            for (int i = 0; i < ip.length(); i++) {
+                char ch = ip.charAt(i);
+                if (!(ch == ':' || ch == '.' || ch >= '0' && ch <= '9'
+                        || ch >= 'a' && ch <= 'f' || ch >= 'A' && ch <= 'F')) {
+                    throw new IllegalArgumentException("invalid IPv6 literal");
+                }
             }
             try {
                 return InetAddress.getByName(ip).getAddress();
@@ -83,20 +89,29 @@ final class PatriciaTrie {
                 throw new IllegalArgumentException("invalid IPv6 literal", e);
             }
         }
-        String[] parts = ip.split("\\.", -1);
-        if (parts.length != 4) {
-            throw new IllegalArgumentException("invalid IPv4 literal");
-        }
         byte[] bytes = new byte[4];
-        for (int i = 0; i < parts.length; i++) {
-            if (!parts[i].matches("0|[1-9][0-9]{0,2}")) {
-                throw new IllegalArgumentException("invalid IPv4 literal");
+        int octet = 0;
+        int digits = 0;
+        int value = 0;
+        for (int i = 0; i <= ip.length(); i++) {
+            char ch = i == ip.length() ? '.' : ip.charAt(i);
+            if (ch == '.') {
+                if (digits == 0 || octet == 4 || value > 255) {
+                    throw new IllegalArgumentException("invalid IPv4 literal");
+                }
+                bytes[octet++] = (byte) value;
+                digits = 0;
+                value = 0;
+            } else {
+                if (ch < '0' || ch > '9' || digits == 3 || digits > 0 && value == 0) {
+                    throw new IllegalArgumentException("invalid IPv4 literal");
+                }
+                value = value * 10 + ch - '0';
+                digits++;
             }
-            int value = Integer.parseInt(parts[i]);
-            if (value > 255) {
-                throw new IllegalArgumentException("invalid IPv4 literal");
-            }
-            bytes[i] = (byte) value;
+        }
+        if (octet != 4) {
+            throw new IllegalArgumentException("invalid IPv4 literal");
         }
         return bytes;
     }

@@ -46,6 +46,15 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
     }
 
     public List<PolicyBinding> bindings(PolicyContext context, String secret) {
+        return bindings(context, () -> KeyBuilder.newMac(secret));
+    }
+
+    /** Reuses a service-bound factory while keeping each request's digest independent. */
+    public List<PolicyBinding> bindingsWithHasher(PolicyContext context, KeyHasher hasher) {
+        return bindings(context, hasher::newSession);
+    }
+
+    private List<PolicyBinding> bindings(PolicyContext context, java.util.function.Supplier<Mac> factory) {
         List<PolicyBinding> bindings = new ArrayList<>();
         Mac mac = null;
         for (LimitPolicy policy : policies) {
@@ -54,7 +63,7 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
                 continue;
             }
             if (mac == null) {
-                mac = KeyBuilder.newMac(secret);
+                mac = factory.get();
             }
             List<Long> keys = PolicyKeyBuilder.buildKeys(policy.id(), result, mac);
             if (!keys.isEmpty()) {

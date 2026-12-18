@@ -3,6 +3,7 @@ package io.fluxgate.api;
 import io.fluxgate.core.FluxGateLimiter;
 import io.fluxgate.core.adaptive.StaticQuotaPlan;
 import io.fluxgate.core.policy.CompiledPolicySet;
+import io.fluxgate.core.policy.KeyHasher;
 import io.fluxgate.core.policy.LimitPolicy;
 import io.fluxgate.core.policy.PolicyCompiler;
 import io.fluxgate.core.policy.PolicyContext;
@@ -20,10 +21,10 @@ public final class FluxGate {
 
     private final FluxGateLimiter limiter;
     private final CompiledPolicySet policySet;
-    private final String secret;
+    private final KeyHasher hasher;
 
     private FluxGate(Builder builder) {
-        this.secret = builder.secret;
+        this.hasher = new KeyHasher(builder.secret);
         CompiledPolicySet compiled = builder.policySet;
         if (compiled == null) {
             if (builder.policyPath != null) {
@@ -60,7 +61,7 @@ public final class FluxGate {
                 ctx.headers(),
                 ctx.geo(),
                 ctx.routeGroups());
-        List<CompiledPolicySet.PolicyBinding> bindings = policySet.bindings(context, secret);
+        List<CompiledPolicySet.PolicyBinding> bindings = policySet.bindingsWithHasher(context, hasher);
         if (bindings.isEmpty()) {
             return RateLimitResult.allowed();
         }
