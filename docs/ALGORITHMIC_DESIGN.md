@@ -66,9 +66,15 @@ QPS. Keep grant issuance authenticated and monotonic per JVM; reject stale gener
 out-of-range assignments and TTLs above five minutes. Lease age is measured locally
 after verified receipt. The library has no cross-region gossip consensus, transport,
 persistent lease epoch or identity authority. The operator must prevent replay across
-restarts and overlapping assignments when moving ceilings between JVMs. New JVMs
-must not repeatedly restart into fresh burst capacity if a strict global cap is needed.
-Exact burst conservation across restarts requires durable or coordinated quota state.
+restarts and overlapping assignments when moving ceilings between JVMs. With static membership, `StaticQuotaPlan.weighted` conservatively normalizes
+integer weights and defaults to empty-start admission. On first touch every stripe
+starts with debt equal to its full allocated burst and refills from then onward.
+This avoids reissuing burst on a crash/restart without any persistent store or
+control plane, provided the member is unique and its ceiling and policy remain
+unchanged. It sacrifices initial availability. A warm restart that preserves
+unused burst, or arbitrary live reassignment, needs coordination or persistent state.
+A lease generation transition suppresses refill across the uncertain interval.
+Leases are opt-in only, and the static plan operates indefinitely without renewal.
 
 EWMA and cluster QPS hints remain observability signals, with expiring hints and no
 influence on admission. `adaptiveState().share()` is a demand ratio; use
@@ -79,11 +85,17 @@ influence on admission. `adaptiveState().share()` is a demand ratio; use
 A bounded approximate long-tail ledger necessarily risks false positives as collisions
 increase. An aggregate budget protects downstream capacity, but does not guarantee
 legitimate-user fairness within a single exhausted budget. Assign independently
-reserved budgets to authenticated and anonymous traffic when required; cap their total.
+reserved budgets to authenticated and anonymous traffic when required. A bounded,
+mutually exclusive `partition` compiles to independent class policy IDs and
+ledgers with rate/burst floors; classes share neither debt nor exact cache.
+Classification is application-trusted and missing or unknown values map to an
+explicit fallback. Every generated policy counts against the policy registry
+limit. No idle-share borrowing is promised. Collisions can still harm legitimate
+traffic within its own class, and intersecting shared budgets can cap its goodput.
 Do not use untrusted headers or raw path IDs to derive aggregate budgets.
 
 Exact hot-key operations still serialize within a stripe; all checks consult shared
-offered-demand telemetry. HMAC, policy evaluation, locking, memory, collision rates,
+offered-demand telemetry, with lock-free counters between sample rollovers. HMAC, policy evaluation, locking, memory, collision rates,
 rebase tail latency and malicious churn all require fresh benchmarks. This design makes
 no unmeasured throughput or p99 claims. Standalone GCRA and count sketches remain
 available but are not the enforcement authority.

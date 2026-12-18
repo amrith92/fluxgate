@@ -97,6 +97,56 @@ class CompositionalPolicyTest {
         assertFalse(routes.matches("/a/x"));
     }
 
+    @Test
+    void partitionedReservationsAreEnforcedByConfiguration() {
+        PolicyPlanInvariantHarness.reservedClassIsolation();
+        var policies = compile("""
+                policies:
+                  - id: reset
+                    limitPerSecond: 100
+                    burst: 100
+                    match: {route: '/reset/**'}
+                    partition:
+                      attribute: trustedClass
+                      shares: {verified: 0.8, unverified: 0.2}
+                      fallback: unverified
+                """);
+        assertEquals(2, policies.policies().size());
+        assertEquals("reset/class/unverified", policies.policies().get(0).id());
+        assertEquals(20d, policies.policies().get(0).burstTokens());
+        var missing = new PolicyContext("192.0.2.1", "/reset/a", Map.of());
+        assertEquals(1, policies.bindings(missing, "secret").size());
+    }
+
+    @Test
+    void partitionRejectsInvalidSharesAndScopes() {
+        assertThrows(IllegalArgumentException.class, () -> compile("""
+                policies:
+                  - id: p
+                    keyBy: [ip]
+                    partition:
+                      attribute: class
+                      shares: {a: 1}
+                      fallback: a
+                """));
+        assertThrows(IllegalArgumentException.class, () -> compile("""
+                policies:
+                  - id: p
+                    partition:
+                      attribute: class
+                      shares: {a: 1}
+                      fallback: unknown
+                """));
+        assertThrows(IllegalArgumentException.class, () -> compile("""
+                policies:
+                  - id: p
+                    partition:
+                      attribute: class
+                      shares: {a: .nan}
+                      fallback: a
+                """));
+    }
+
     private static CompiledPolicySet compile(String yaml) {
         return PolicyCompiler.fromYaml(new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)));
     }

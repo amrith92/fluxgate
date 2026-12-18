@@ -5,15 +5,17 @@ import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 import java.io.InputStream;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 public final class PolicyCompiler {
 
@@ -49,13 +51,84 @@ public final class PolicyCompiler {
             if (!(element instanceof Map<?, ?> policyMap)) {
                 throw new IllegalArgumentException("each policy must be a map");
             }
-            policies.add(parsePolicy(policyMap));
+            policies.addAll(parsePolicies(policyMap));
         }
         return new CompiledPolicySet(policies);
     }
 
     public static CompiledPolicySet defaults() {
         return new CompiledPolicySet(List.of(new LimitPolicy("default", 1d, 1d, 60)));
+    }
+
+    /**
+     * Reserve independent capacity for a bounded set of mutually exclusive traffic classes.
+     * Classification uses only application-supplied trusted attributes.
+     */
+    static List<LimitPolicy> parsePolicies(Map<?, ?> policyMap) {
+        if (!policyMap.containsKey("partition")) {
+            return List.of(parsePolicy(policyMap));
+        }
+        Object partitionNode = policyMap.get("partition");
+        if (!(partitionNode instanceof Map<?, ?> partition)
+                || !partition.keySet().equals(Set.of("attribute", "shares", "fallback"))) {
+            throw new IllegalArgumentException("partition requires attribute, shares and fallback");
+        }
+        if (!(partition.get("attribute") instanceof String attribute) || attribute.isBlank()
+                || !(partition.get("fallback") instanceof String fallback)
+                || !(partition.get("shares") instanceof Map<?, ?> shareNodes)
+                || shareNodes.isEmpty() || shareNodes.size() > 16) {
+            throw new IllegalArgumentException("invalid traffic class partition");
+        }
+        Map<String, BigDecimal> shares = new TreeMap<>();
+        BigDecimal sum = BigDecimal.ZERO;
+        for (var entry : shareNodes.entrySet()) {
+            if (!(entry.getKey() instanceof String name) || !name.matches("[A-Za-z0-9_.-]{1,64}")) {
+                throw new IllegalArgumentException("invalid traffic class name");
+            }
+            BigDecimal share;
+            try {
+                share = new BigDecimal(String.valueOf(entry.getValue()));
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("invalid traffic class share", e);
+            }
+            if (share.signum() < 0 || share.compareTo(BigDecimal.ONE) > 0) {
+                throw new IllegalArgumentException("traffic class share must be in [0, 1]");
+            }
+            shares.put(name, share);
+            sum = sum.add(share);
+        }
+        if (sum.compareTo(BigDecimal.ONE) > 0 || !shares.containsKey(fallback)) {
+            throw new IllegalArgumentException("partition is overallocated or fallback is undefined");
+        }
+        Map<Object, Object> baseMap = new HashMap<>(policyMap);
+        baseMap.remove("partition");
+        baseMap.putIfAbsent("keyBy", List.of("policy"));
+        if (!(baseMap.get("keyBy") instanceof List<?> scopes) || !scopes.contains("policy")) {
+            throw new IllegalArgumentException("partition requires an aggregate policy budget");
+        }
+        LimitPolicy base = parsePolicy(baseMap);
+        BigDecimal totalBurst = BigDecimal.valueOf(Math.max(1d, Math.floor(base.burstTokens())));
+        List<LimitPolicy> result = new ArrayList<>();
+        for (var entry : shares.entrySet()) {
+            String name = entry.getKey();
+            BigDecimal share = entry.getValue();
+            double burst = totalBurst.multiply(share).setScale(0, RoundingMode.DOWN).doubleValue();
+            BigDecimal exactRate = BigDecimal.valueOf(base.limitPerSecond()).multiply(share);
+            double rate = exactRate.doubleValue();
+            if (new BigDecimal(rate).compareTo(exactRate) > 0) {
+                rate = Math.nextDown(rate);
+            }
+            // Positive rates with effective burst below one must remain disabled.
+            double allocatedRate = burst < 1d ? 0d : rate;
+            PolicyMatcher classMatcher = context -> {
+                String observed = context.attribute(attribute);
+                String selected = observed != null && shares.containsKey(observed) ? observed : fallback;
+                return name.equals(selected) ? base.matcher().evaluate(context) : PolicyMatchResult.notMatched();
+            };
+            result.add(new LimitPolicy(base.id() + "/class/" + name, allocatedRate,
+                    burst, base.windowSeconds(), classMatcher));
+        }
+        return List.copyOf(result);
     }
 
     static LimitPolicy parsePolicy(Map<?, ?> policyMap) {

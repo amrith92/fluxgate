@@ -5,6 +5,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import javax.crypto.Mac;
 
 /**
  * Immutable container for compiled policies. Provides evaluation helpers that walk the
@@ -46,12 +47,16 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
 
     public List<PolicyBinding> bindings(PolicyContext context, String secret) {
         List<PolicyBinding> bindings = new ArrayList<>();
+        Mac mac = null;
         for (LimitPolicy policy : policies) {
             PolicyMatchResult result = policy.matcher().evaluate(context);
             if (!result.matched()) {
                 continue;
             }
-            List<Long> keys = PolicyKeyBuilder.buildKeys(policy.id(), result, secret);
+            if (mac == null) {
+                mac = KeyBuilder.newMac(secret);
+            }
+            List<Long> keys = PolicyKeyBuilder.buildKeys(policy.id(), result, mac);
             if (!keys.isEmpty()) {
                 bindings.add(new PolicyBinding(policy, keys));
             }

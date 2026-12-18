@@ -30,3 +30,21 @@ jobs:
 
       - name: Run build
         run: ./gradlew build :benchmarks:jmhClasses --continue --stacktrace
+
+      - name: JMH admission smoke (Java 21)
+        if: matrix.java == 21
+        timeout-minutes: 10
+        run: |
+          ./gradlew :benchmarks:jmhJar
+          JAR=$(find benchmarks/build/libs -name '*-jmh.jar' -print -quit)
+          test -n "$JAR"
+          mkdir -p benchmarks/build/admission-smoke
+          java -jar "$JAR" '.*AdmissionPathBenchmark.*' -bm thrpt -tu s -f 1 -wi 1 -i 2 -w 1s -r 1s -t 4 -prof gc -rf json -rff benchmarks/build/admission-smoke/throughput.json
+          java -jar "$JAR" '.*AdmissionPathBenchmark.*' -bm sample -tu us -f 1 -wi 1 -i 2 -w 1s -r 1s -t 4 -rf json -rff benchmarks/build/admission-smoke/latency.json
+
+      - name: Upload JMH smoke evidence
+        if: matrix.java == 21 && success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: admission-jmh-smoke
+          path: benchmarks/build/admission-smoke

@@ -6,8 +6,10 @@
 | `withSketch(depth, width)` | Debt ledger and observation-counter dimensions **per policy**, split across stripes. Increase width to reduce collision rejection; depth provides independent choices. |
 | `withRotationPeriod(Duration)` | Observation window only. Changing it cannot replenish permits. |
 | `withSliceWindow(Duration)` | Core-only override of the observation window. |
-| `withMaxPolicies(int)` | Core policy registry bound (default 32). Budget RAM for all active policies. |
+| `withMaxPolicies(int)` | Policy registry bound (default 32). Budget RAM for all active policies. |
 | `withQuotaShare(double)` | Static per-JVM ceiling and allocation (default 1, local-only). |
+| `withStaticQuotaPlan(plan, memberId)` | Fixed normalized weights; no runtime coordination, starts empty by default. |
+| `withEmptyStart(boolean)` | Conservative initial debt on first touch of each stripe; no new burst on restart. |
 | `withLeasedQuotaShare(double)` | Hard per-JVM ceiling; requires a trusted unexpired lease to admit. |
 
 Debt rows use eight bytes per cell; diagnostic counts plus their epochs use another
@@ -27,6 +29,10 @@ separately from demand share.
 
 For regional deployments, derive per-JVM ceilings from a reproducible allocation plan;
 sum them to at most one. Choose burst large enough to allocate integer tokens at each
-desired JVM. Use leases for adaptation to trusted health/capacity; size lease TTL to
-control-plane delivery SLO and renew before expiry. Failover/rolling deploys must not
-overlap old and new ceilings, and strict restart conservation needs external state.
+desired JVM. Use a static weighted plan by default for multi-JVM quotas and reserve separate
+traffic classes where there is a trusted classification. Empty-start mode avoids fresh
+bursts on restart at the cost of warmup. Only opt into leases if an existing authenticated
+allocator is available and downward adaptation is desired; size TTL to delivery SLO.
+Failover/rolling deploys must not overlap old and new member allocations; live transfer
+of ceiling or preservation of unused burst at restart is outside coordination-free mode.
+Every generated class policy uses its own bounded ledger; budget memory accordingly.

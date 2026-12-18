@@ -1,6 +1,5 @@
 package io.fluxgate.core.policy;
 
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Map;
@@ -68,26 +67,43 @@ public final class KeyBuilder {
     }
 
     public long buildHash(String secret) {
+        return buildHash(newMac(secret));
+    }
+
+    static Mac newMac(String secret) {
         if (secret == null || secret.isEmpty()) {
             throw new IllegalArgumentException("secret must not be empty");
         }
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            mac.update((byte) 1);
-            attributes.forEach((name, value) -> {
-                append(mac, name);
-                append(mac, value);
-            });
-            return ByteBuffer.wrap(mac.doFinal()).getLong();
+            return mac;
         } catch (java.security.GeneralSecurityException e) {
             throw new IllegalStateException("Unable to hash key", e);
         }
     }
 
+    // Mac.doFinal resets to its initialized state for the next independent key.
+    long buildHash(Mac mac) {
+        mac.update((byte) 1);
+        attributes.forEach((name, value) -> {
+            append(mac, name);
+            append(mac, value);
+        });
+        byte[] digest = mac.doFinal();
+        long hash = 0L;
+        for (int i = 0; i < Long.BYTES; i++) {
+            hash = (hash << 8) | (digest[i] & 0xffL);
+        }
+        return hash;
+    }
+
     private static void append(Mac mac, String value) {
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-        mac.update(ByteBuffer.allocate(Integer.BYTES).putInt(bytes.length).array());
+        mac.update((byte) (bytes.length >>> 24));
+        mac.update((byte) (bytes.length >>> 16));
+        mac.update((byte) (bytes.length >>> 8));
+        mac.update((byte) bytes.length);
         mac.update(bytes);
     }
 }

@@ -3,6 +3,7 @@ package io.fluxgate.core.policy;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import javax.crypto.Mac;
 
 /**
  * Produces deterministic key hashes for a policy based on the evaluated matcher result.
@@ -17,6 +18,10 @@ public final class PolicyKeyBuilder {
         if (!result.matched()) {
             return List.of();
         }
+        return buildKeys(policyId, result, KeyBuilder.newMac(secret));
+    }
+
+    static List<Long> buildKeys(String policyId, PolicyMatchResult result, Mac mac) {
         LinkedHashSet<Long> hashes = new LinkedHashSet<>();
         for (KeyContext context : result.keyContexts()) {
             KeyBuilder builder = KeyBuilder.of().policy(policyId);
@@ -36,7 +41,7 @@ public final class PolicyKeyBuilder {
                     case MISSING -> builder.missing(entry.getKey().name());
                 }
             }
-            hashes.add(builder.buildHash(secret));
+            hashes.add(builder.buildHash(mac));
         }
         return List.copyOf(hashes);
     }

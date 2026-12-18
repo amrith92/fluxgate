@@ -2,6 +2,7 @@ package io.fluxgate.core.adaptive;
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.atomic.LongAdder;
 
 /** Local offered-demand EWMA with optional, expiring cluster hints. */
 public final class EwmaTrafficEstimator {
@@ -11,27 +12,26 @@ public final class EwmaTrafficEstimator {
     private static final long SAMPLE_INTERVAL_NANOS = Duration.ofSeconds(1).toNanos();
     private static final long HINT_TTL_NANOS = Duration.ofSeconds(10).toNanos();
 
-    private long pendingPermits;
-    private long lastSampleNanos;
-    private long hintNanos;
-    private boolean initialized;
-    private boolean hasHint;
+    private final LongAdder pendingPermits = new LongAdder();
+    private volatile long lastSampleNanos;
+    private volatile long hintNanos;
+    private volatile boolean initialized;
+    private volatile boolean hasHint;
     private double clusterHint = MIN_QPS;
-    private AdaptiveState state = new AdaptiveState(MIN_QPS, MIN_QPS, 0L);
+    private volatile AdaptiveState state = new AdaptiveState(MIN_QPS, MIN_QPS, 0L);
 
-    public synchronized AdaptiveState observe(long nowNanos) {
-        flushSamples(nowNanos);
+    public AdaptiveState observe(long nowNanos) {
+        maybeFlush(nowNanos);
         return state;
     }
 
     /** Records offered requests, including denied requests; one sample per request. */
-    public synchronized AdaptiveState recordLocalPermits(long permits, long nowNanos) {
+    public AdaptiveState recordLocalPermits(long permits, long nowNanos) {
         if (permits < 0) {
             throw new IllegalArgumentException("permits must be nonnegative");
         }
-        flushSamples(nowNanos);
-        pendingPermits = permits > Long.MAX_VALUE - pendingPermits
-                ? Long.MAX_VALUE : pendingPermits + permits;
+        maybeFlush(nowNanos);
+        pendingPermits.add(permits);
         return state;
     }
 
@@ -49,6 +49,15 @@ public final class EwmaTrafficEstimator {
         return state;
     }
 
+    private void maybeFlush(long nowNanos) {
+        if (!initialized || nowNanos - lastSampleNanos >= SAMPLE_INTERVAL_NANOS
+                || (hasHint && nowNanos - hintNanos >= HINT_TTL_NANOS)) {
+            synchronized (this) {
+                flushSamples(nowNanos);
+            }
+        }
+    }
+
     private void flushSamples(long nowNanos) {
         if (!initialized) {
             initialized = true;
@@ -58,8 +67,9 @@ public final class EwmaTrafficEstimator {
         }
         long elapsed = nowNanos - lastSampleNanos;
         if (elapsed >= SAMPLE_INTERVAL_NANOS) {
-            double sample = pendingPermits / (elapsed / 1_000_000_000d);
-            pendingPermits = 0;
+            // Telemetry only: concurrent additions at a window edge may belong to either
+            // sample; no admission entitlement depends on this approximate counter.
+            double sample = Math.max(0L, pendingPermits.sumThenReset()) / (elapsed / 1_000_000_000d);
             lastSampleNanos = nowNanos;
             publish(smooth(state.localQps(), sample), nowNanos);
         } else if (hasHint && nowNanos - hintNanos >= HINT_TTL_NANOS) {
@@ -79,7 +89,7 @@ public final class EwmaTrafficEstimator {
         return ALPHA * Math.max(MIN_QPS, sample) + (1 - ALPHA) * previous;
     }
 
-    public synchronized double instanceShare() {
+    public double instanceShare() {
         return state.share();
     }
 

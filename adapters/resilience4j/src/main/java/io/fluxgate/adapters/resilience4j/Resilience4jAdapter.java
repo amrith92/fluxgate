@@ -1,7 +1,7 @@
 package io.fluxgate.adapters.resilience4j;
 
-import io.fluxgate.core.FluxGateLimiter.RateLimitOutcome;
 import io.fluxgate.core.FluxGateLimiter;
+import io.fluxgate.core.FluxGateLimiter.RateLimitOutcome;
 import io.fluxgate.core.policy.CompiledPolicySet;
 import io.fluxgate.core.policy.LimitPolicy;
 

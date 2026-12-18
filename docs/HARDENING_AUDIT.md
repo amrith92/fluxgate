@@ -52,18 +52,31 @@ comparison now subtracts the clock before comparing with burst tolerance. Wider 
 substantially reduce false denies on this trace, at increased per-policy memory;
 results do not establish adversarial worst-case bounds, fairness, or p99 latency.
 
+## Second-stage closure
+
+- Static weighted allocation plan; no network, allocator, persistence or periodic renewal.
+  Empty-start mode trades initial burst availability for restart-safe conservation under
+  fixed unique membership. Expiring lease mode remains optional.
+- Independent class partitions reserve rate and burst without raw-demand-based lending.
+  Unknown identities fall into an explicitly configured class; trusted classification
+  and an isolated policy ledger are required.
+- Request-local HMAC reuse, deduplicated sorted transaction targets, striped locks,
+  lock-free per-attempt telemetry between rollovers, and concurrent composition tests.
+- JMH admission smoke added to Java 21 CI, covering hot, unique and composite
+  paths with GC, throughput/goodput and sampled latency JSON results.
+
 ## Remaining production gates
 
 1. Verify full CI including Java 17 and 21, coverage and Checkstyle. Run JMH and a fixed
    offered-rate workload on representative hardware. Test 1M unique keys/min, skewed
    key and multi-tenant mixes; measure false positives, memory and tail latency, plus
    correctness under concurrent promotion and rebase. Publish raw data.
-2. Adopt authenticated quota control-plane distribution, epoch fencing, restart-safe
-   membership and lease renewals. Until then static configured ceilings are the only
-   independent cross-JVM bound on rate; process restart can reissue initial burst.
-3. Establish observed tenant/class fairness and reserved legitimate-traffic budget
-   policy. A shared global budget alone does not guarantee service to legitimate
-   requests under adversarial demand.
+2. Validate non-overlapping stable member deployment and conservative restart mode.
+   Only deployments requiring dynamic grants need an authenticated allocator and
+   epoch fencing; this library deliberately does not ship a control-plane service.
+3. Validate representative tenant/class fairness and trusted classification. The
+   reservation mechanism isolates capacity, not identity authenticity or fairness within
+   an exhausted class; a competing shared cap can still starve work.
 4. Profile HMAC/predicate evaluation and shared telemetry; consider per-thread samples,
    a compact IP trie and precomputed matcher paths if results justify them.
 5. Validate allocation and collision sensitivity; tiny sketches intentionally result
