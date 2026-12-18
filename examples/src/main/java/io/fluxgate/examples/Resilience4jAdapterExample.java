@@ -4,8 +4,6 @@ import io.fluxgate.adapters.resilience4j.Resilience4jAdapter;
 import io.fluxgate.api.FluxGate;
 import io.fluxgate.core.FluxGateLimiter;
 import io.fluxgate.core.policy.CompiledPolicySet;
-import io.fluxgate.core.policy.KeyBuilder;
-import io.fluxgate.core.policy.LimitPolicy;
 import io.fluxgate.core.policy.PolicyCompiler;
 import io.fluxgate.core.policy.PolicyContext;
 
@@ -13,7 +11,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 /**
@@ -38,27 +35,16 @@ public final class Resilience4jAdapterExample {
                 .build();
         FluxGateLimiter limiter = fluxGate.limiter();
 
-        // In a real application this would likely be a ThreadLocal scoped to the request.
-        Map<Long, LimitPolicy> policyCache = new ConcurrentHashMap<>();
         Resilience4jAdapter adapter = new Resilience4jAdapter(limiter, key -> {
-            LimitPolicy policy = policyCache.remove(key);
-            if (policy == null) {
-                throw new IllegalStateException("Missing policy for key " + key);
-            }
-            return policy;
+            throw new UnsupportedOperationException("use compositional bindings");
         });
 
         Supplier<String> upstream = () -> "payload";
         Supplier<String> guarded = () -> {
-            RequestMetadata metadata = RequestMetadata.of("203.0.113.24", "/checkout", Map.of());
-            LimitPolicy policy = matchPolicy(policies, metadata);
-            if (policy == null) {
-                return upstream.get();
-            }
-            long keyHash = buildKeyHash(metadata, "resilience4j-demo");
-            policyCache.put(keyHash, policy);
-            if (!adapter.tryAcquire(keyHash)) {
-                Duration retryAfter = adapter.retryAfter(keyHash);
+            var context = new PolicyContext("203.0.113.24", "/checkout", Map.of());
+            var outcome = adapter.acquireBindings(policies.bindings(context, "resilience4j-demo"));
+            if (!outcome.allowed()) {
+                Duration retryAfter = Duration.ofNanos(outcome.retryAfterNanos());
                 throw new IllegalStateException("Rate limited, retry after " + retryAfter);
             }
             return upstream.get();
@@ -73,22 +59,4 @@ public final class Resilience4jAdapterExample {
         }
     }
 
-    private static LimitPolicy matchPolicy(CompiledPolicySet policies, RequestMetadata metadata) {
-        PolicyContext context = new PolicyContext(metadata.ip(), metadata.route(), metadata.attributes());
-        return policies.firstMatch(context).orElse(null);
-    }
-
-    private static long buildKeyHash(RequestMetadata metadata, String secret) {
-        return KeyBuilder.of()
-                .ip(metadata.ip())
-                .route(metadata.route())
-                .attributes(metadata.attributes())
-                .buildHash(secret);
-    }
-
-    private record RequestMetadata(String ip, String route, Map<String, String> attributes) {
-        static RequestMetadata of(String ip, String route, Map<String, String> attributes) {
-            return new RequestMetadata(ip, route, attributes);
-        }
-    }
 }

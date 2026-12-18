@@ -70,10 +70,10 @@ class FluxGateLimiterTest {
         // Assert
         assertThat(blocked.allowed()).isFalse();
         assertThat(blocked.retryAfterNanos()).isPositive();
-        assertThat(metrics.allowed.get()).isEqualTo(4);
-        assertThat(metrics.blocked.get()).isEqualTo(1);
+        assertThat(metrics.allowed.get()).isEqualTo(2);
+        assertThat(metrics.blocked.get()).isEqualTo(3);
         assertThat(stats.totalRequests()).isEqualTo(5);
-        assertThat(stats.blockedRequests()).isEqualTo(1);
+        assertThat(stats.blockedRequests()).isEqualTo(3);
     }
 
     @Test
@@ -90,7 +90,7 @@ class FluxGateLimiterTest {
                 .build();
         LimitPolicy policy = new LimitPolicy("ip", 3d, 3d, 60);
 
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 3; i++) {
             FluxGateLimiter.RateLimitOutcome outcome = limiter.check(1L, policy, 0L);
             assertThat(outcome.allowed()).as("request %s should be allowed", i + 1).isTrue();
         }
@@ -98,7 +98,7 @@ class FluxGateLimiterTest {
         FluxGateLimiter.RateLimitOutcome seventh = limiter.check(1L, policy, 0L);
 
         assertThat(seventh.allowed()).isFalse();
-        assertThat(metrics.allowed.get()).isEqualTo(6);
+        assertThat(metrics.allowed.get()).isEqualTo(3);
         assertThat(metrics.blocked.get()).isEqualTo(1);
     }
 
@@ -163,11 +163,11 @@ class FluxGateLimiterTest {
         FluxGateLimiter.RateLimitOutcome third = limiter.check(7L, policy, 0L);
 
         assertThat(first.allowed()).isTrue();
-        assertThat(second.allowed()).isTrue();
+        assertThat(second.allowed()).isFalse();
         assertThat(third.allowed()).isFalse();
         assertThat(limiter.isHot(7L)).isFalse();
-        assertThat(metrics.allowed.get()).isEqualTo(2);
-        assertThat(metrics.blocked.get()).isEqualTo(1);
+        assertThat(metrics.allowed.get()).isEqualTo(1);
+        assertThat(metrics.blocked.get()).isEqualTo(2);
     }
 
     @Test
@@ -181,7 +181,7 @@ class FluxGateLimiterTest {
         limiter.check(11L, policy, 0L);
         FluxGateLimiter.RateLimitOutcome blocked = limiter.check(11L, policy, 0L);
 
-        long expectedMinimum = Duration.ofSeconds(6).toNanos();
+        long expectedMinimum = Duration.ofSeconds(1).toNanos();
         assertThat(blocked.retryAfterNanos()).isGreaterThanOrEqualTo(expectedMinimum);
     }
 

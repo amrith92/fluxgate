@@ -1,3 +1,8 @@
+> For the hardened engine, promotionPrecision is a legacy alias for promotion recall@K.
+> meanTierBRelativeError is unavailable (null/NaN): cumulative attempts cannot be compared
+> with accepted observations in a rotating window. Use the reference invariant harness
+> and a matched-window workload for accuracy. New measurements must precede performance claims.
+
 FluxGate benchmarks
 ===================
 

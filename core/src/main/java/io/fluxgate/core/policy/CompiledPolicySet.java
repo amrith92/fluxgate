@@ -2,6 +2,7 @@ package io.fluxgate.core.policy;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 
@@ -13,6 +14,12 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
 
     public CompiledPolicySet {
         policies = List.copyOf(policies);
+        var ids = new HashSet<String>();
+        for (LimitPolicy policy : policies) {
+            if (!ids.add(policy.id())) {
+                throw new IllegalArgumentException("duplicate policy ID: " + policy.id());
+            }
+        }
     }
 
     public List<PolicyDecision> evaluate(PolicyContext context) {

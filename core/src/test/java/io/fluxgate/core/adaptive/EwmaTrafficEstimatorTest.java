@@ -13,8 +13,8 @@ class EwmaTrafficEstimatorTest {
     void recordLocalPermitsUsesEwma() {
         EwmaTrafficEstimator estimator = new EwmaTrafficEstimator();
 
-        EwmaTrafficEstimator.AdaptiveState state = estimator.recordLocalPermits(100,
-                Duration.ofSeconds(1).toNanos());
+        estimator.recordLocalPermits(100, 0);
+        EwmaTrafficEstimator.AdaptiveState state = estimator.observe(Duration.ofSeconds(1).toNanos());
 
         assertThat(state.localQps()).isCloseTo(20.8d, within(0.0001d));
         assertThat(state.clusterQps()).isCloseTo(20.8d, within(0.0001d));
@@ -24,13 +24,14 @@ class EwmaTrafficEstimatorTest {
     @Test
     void ingestClusterEstimateAdjustsShare() {
         EwmaTrafficEstimator estimator = new EwmaTrafficEstimator();
-        estimator.recordLocalPermits(100, Duration.ofSeconds(1).toNanos());
+        estimator.recordLocalPermits(100, 0);
+        estimator.observe(Duration.ofSeconds(1).toNanos());
 
         EwmaTrafficEstimator.AdaptiveState state = estimator.ingestClusterEstimate(400,
                 Duration.ofSeconds(2).toNanos());
 
-        assertThat(state.clusterQps()).isCloseTo(96.64d, within(0.0001d));
-        assertThat(state.share()).isCloseTo(20.8d / 96.64d, within(0.0001d));
+        assertThat(state.clusterQps()).isCloseTo(400d, within(0.0001d));
+        assertThat(state.share()).isCloseTo(16.84d / 400d, within(0.0001d));
     }
 
     @Test

@@ -19,6 +19,7 @@ import java.util.PriorityQueue;
 import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 
@@ -71,7 +72,6 @@ public class FluxGateLimiterBenchmark {
     private int hotCount;
     private int hotKeyBase;
     private int coldKeyBase;
-    private long baseTimeNanos;
 
     // verification structures (optional)
     private boolean verifyEnabled;
@@ -82,7 +82,9 @@ public class FluxGateLimiterBenchmark {
     private long spikeThresholdNanos = 10_000L; // 10 microseconds
     // adaptive state sampling
     private ConcurrentLinkedQueue<Double> adaptiveShares;
-    private long sampleCounter;
+    private final LongAdder sampleCounter = new LongAdder();
+    private final LongAdder measuredAttempts = new LongAdder();
+    private final LongAdder measuredPermits = new LongAdder();
 
     @Setup(Level.Trial)
     public void setup() {
@@ -119,11 +121,13 @@ public class FluxGateLimiterBenchmark {
         for (int i = 0; i < keySpace; i++) {
             keys[i] = i + 1L;
         }
-        hotCount = Math.max(1, (int) Math.round(keySpace * hotFraction));
+        if (keySpace < 2 || !Double.isFinite(hotFraction) || hotFraction <= 0 || hotFraction >= 1) {
+            throw new IllegalArgumentException("expected keySpace >= 2 and hotFraction in (0, 1)");
+        }
+        hotCount = Math.min(keySpace - 1, Math.max(1, (int) Math.round(keySpace * hotFraction)));
         hotKeyBase = 0;
         coldKeyBase = hotCount;
 
-        baseTimeNanos = System.nanoTime();
 
         // warm up the limiter with a controlled distribution: hot keys get many hits, cold few
         int hotWarmups = Math.max(1_000, hotCount * 10);
@@ -131,40 +135,37 @@ public class FluxGateLimiterBenchmark {
 
         for (int i = 0; i < hotWarmups; i++) {
             long key = keys[hotKeyBase + (rng.nextInt(hotCount))];
-            limiter.check(key, allowPolicy, baseTimeNanos + i);
+            limiter.check(key, allowPolicy, System.nanoTime());
             if (verifyEnabled) {
                 exactCounts.computeIfAbsent(key, k -> new LongAdder()).increment();
             }
         }
         for (int i = 0; i < coldWarmups; i++) {
             long key = keys[coldKeyBase + (rng.nextInt(keySpace - hotCount))];
-            limiter.check(key, blockPolicy, baseTimeNanos + hotWarmups + i);
+            limiter.check(key, blockPolicy, System.nanoTime());
             if (verifyEnabled) {
                 exactCounts.computeIfAbsent(key, k -> new LongAdder()).increment();
             }
         }
     }
 
-    @Setup(Level.Iteration)
-    public void resetIteration() {
-        // advance the base time slightly each iteration to emulate progression
-        baseTimeNanos += TimeUnit.MILLISECONDS.toNanos(10);
-    }
-
     @Benchmark
     @Group("hot")
     public void allowHotPath(Blackhole blackhole) {
-        long key = keys[hotKeyBase + (rng.nextInt(hotCount))];
-        long now = System.nanoTime() + baseTimeNanos;
-        long t0 = System.nanoTime();
+        long key = keys[hotKeyBase + (ThreadLocalRandom.current().nextInt(hotCount))];
+        long now = System.nanoTime();
+        long t0 = verifyEnabled ? System.nanoTime() : 0L;
         FluxGateLimiter.RateLimitOutcome outcome = limiter.check(key, allowPolicy, now);
-        long latency = System.nanoTime() - t0;
+        long latency = verifyEnabled ? System.nanoTime() - t0 : 0L;
         if (verifyEnabled && latency > spikeThresholdNanos) {
             spikeCounter.increment();
             spikeSamples.computeIfAbsent(key, k -> new LongAdder()).increment();
         }
         // sample adaptive state occasionally
-        if (verifyEnabled && (++sampleCounter % 1000L) == 0L) {
+        if (verifyEnabled) {
+            sampleCounter.increment();
+        }
+        if (verifyEnabled && (sampleCounter.longValue() % 1000L) == 0L) {
             var state = limiter.adaptiveState(now);
             if (state != null) {
                 try {
@@ -181,6 +182,10 @@ public class FluxGateLimiterBenchmark {
             }
         }
         if (verifyEnabled) {
+            measuredAttempts.increment();
+            if (outcome.allowed()) {
+                measuredPermits.increment();
+            }
             exactCounts.computeIfAbsent(key, k -> new LongAdder()).increment();
         }
         blackhole.consume(outcome);
@@ -189,16 +194,19 @@ public class FluxGateLimiterBenchmark {
     @Benchmark
     @Group("cold")
     public void blockColdPath(Blackhole blackhole) {
-        long key = keys[coldKeyBase + (rng.nextInt(keySpace - hotCount))];
-        long now = System.nanoTime() + baseTimeNanos;
-        long t0 = System.nanoTime();
+        long key = keys[coldKeyBase + (ThreadLocalRandom.current().nextInt(keySpace - hotCount))];
+        long now = System.nanoTime();
+        long t0 = verifyEnabled ? System.nanoTime() : 0L;
         FluxGateLimiter.RateLimitOutcome outcome = limiter.check(key, blockPolicy, now);
-        long latency = System.nanoTime() - t0;
+        long latency = verifyEnabled ? System.nanoTime() - t0 : 0L;
         if (verifyEnabled && latency > spikeThresholdNanos) {
             spikeCounter.increment();
             spikeSamples.computeIfAbsent(key, k -> new LongAdder()).increment();
         }
-        if (verifyEnabled && (++sampleCounter % 1000L) == 0L) {
+        if (verifyEnabled) {
+            sampleCounter.increment();
+        }
+        if (verifyEnabled && (sampleCounter.longValue() % 1000L) == 0L) {
             var state = limiter.adaptiveState(now);
             if (state != null) {
                 try {
@@ -211,6 +219,10 @@ public class FluxGateLimiterBenchmark {
             }
         }
         if (verifyEnabled) {
+            measuredAttempts.increment();
+            if (outcome.allowed()) {
+                measuredPermits.increment();
+            }
             exactCounts.computeIfAbsent(key, k -> new LongAdder()).increment();
         }
         blackhole.consume(outcome);
@@ -260,30 +272,22 @@ public class FluxGateLimiterBenchmark {
             // Compute promotion precision and tier-B error using limiter hooks
             int promoted = 0;
             int trueHot = 0;
-            double totalRelativeError = 0.0d;
-            int errorCount = 0;
+
             for (Map.Entry<Long, Long> e : topK.entrySet()) {
                 long key = e.getKey();
-                long exact = e.getValue();
                 boolean isHot = limiter.isHot(key);
                 if (isHot) {
                     promoted++;
                 }
                 trueHot++;
-                long estimate = limiter.sketchEstimate(key);
-                if (exact > 0) {
-                    double rel = Math.abs((double) estimate - (double) exact) / (double) exact;
-                    totalRelativeError += rel;
-                    errorCount++;
-                }
             }
+            // This is recall@K, not precision. Preserve the historical field for parsers.
             double promotionPrecision = trueHot == 0 ? 0.0d : (double) promoted / (double) trueHot;
-            double meanRelativeError = errorCount == 0 ? 0.0d : totalRelativeError / (double) errorCount;
             // Print CSV-friendly summary
             StringBuilder csv = new StringBuilder();
             csv.append("fluxgate.benchmark.verify,");
             csv.append("promotionPrecision=").append(promotionPrecision).append(",");
-            csv.append("meanTierBRelativeError=").append(meanRelativeError).append(",");
+            csv.append("meanTierBRelativeError=").append("NaN").append(",");
             csv.append("promoted=").append(promoted).append(",");
             csv.append("topK=").append(trueHot);
             System.out.println(csv.toString());
@@ -297,7 +301,10 @@ public class FluxGateLimiterBenchmark {
                 sbj.append('{');
                 sbj.append("\"seed\":\"").append(seed).append('\"');
                 sbj.append(",\"promotionPrecision\":").append(promotionPrecision);
-                sbj.append(",\"meanTierBRelativeError\":").append(meanRelativeError);
+                sbj.append(",\"meanTierBRelativeError\":null");
+                sbj.append(",\"promotionRecallAtK\":").append(promotionPrecision);
+                sbj.append(",\"measuredAttempts\":").append(measuredAttempts.longValue());
+                sbj.append(",\"measuredPermits\":").append(measuredPermits.longValue());
                 sbj.append(",\"promoted\":").append(promoted);
                 sbj.append(",\"topK\":").append(trueHot);
                 sbj.append(",\"heapUsedBytes\":").append(used);
@@ -347,7 +354,7 @@ public class FluxGateLimiterBenchmark {
                                     beforeShare = beforeState.debugView().get("share");
                                 }
                             }
-                            double spikeQps = Math.max(1.0d, Math.abs(beforeShare) * 100.0d + 1.0d);
+                            double spikeQps = Math.max(1d, beforeState.localQps() * 100d);
                             limiter.ingestClusterQps(spikeQps, start);
                             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                             long observed = -1L;

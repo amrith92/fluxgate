@@ -4,6 +4,12 @@ import java.time.Duration;
 
 public record RetryAfter(Duration duration) {
 
+    public RetryAfter {
+        if (duration == null || duration.isNegative()) {
+            throw new IllegalArgumentException("nonnegative retry duration required");
+        }
+    }
+
     public static RetryAfter zero() {
         return new RetryAfter(Duration.ZERO);
     }
@@ -17,6 +23,7 @@ public record RetryAfter(Duration duration) {
     }
 
     public long seconds() {
-        return duration.getSeconds();
+        long seconds = duration.getSeconds();
+        return duration.getNano() == 0 || seconds == Long.MAX_VALUE ? seconds : seconds + 1;
     }
 }

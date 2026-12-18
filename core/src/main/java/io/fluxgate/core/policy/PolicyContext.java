@@ -1,6 +1,8 @@
 package io.fluxgate.core.policy;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -15,8 +17,23 @@ public record PolicyContext(String ip,
                             List<String> routeGroups) {
 
     public PolicyContext {
+        if ((route != null && route.length() > 8192) || (attributes != null && attributes.size() > 256)
+                || (headers != null && headers.size() > 256) || (routeGroups != null && routeGroups.size() > 128)) {
+            throw new IllegalArgumentException("request context exceeds supported bounds");
+        }
+        ip = PatriciaTrie.canonical(ip);
+        route = route == null ? null : "/" + RouteTrie.normalize(route);
         attributes = attributes == null ? Map.of() : Map.copyOf(attributes);
-        headers = headers == null ? Map.of() : Map.copyOf(headers);
+        Map<String, String> normalizedHeaders = new HashMap<>();
+        if (headers != null) {
+            headers.forEach((name, value) -> {
+                String previous = normalizedHeaders.putIfAbsent(name.toLowerCase(Locale.ROOT), value);
+                if (previous != null && !previous.equals(value)) {
+                    throw new IllegalArgumentException("duplicate conflicting header");
+                }
+            });
+        }
+        headers = Map.copyOf(normalizedHeaders);
         routeGroups = routeGroups == null ? List.of() : List.copyOf(routeGroups);
     }
 
@@ -44,7 +61,7 @@ public record PolicyContext(String ip,
     }
 
     public String header(String name) {
-        return headers.get(name);
+        return headers.get(name.toLowerCase(Locale.ROOT));
     }
 
     public List<String> routeGroups() {

@@ -22,13 +22,18 @@ public final class PolicyKeyBuilder {
             KeyBuilder builder = KeyBuilder.of().policy(policyId);
             for (Map.Entry<KeyDimension, String> entry : context.sortedEntries()) {
                 switch (entry.getKey().type()) {
-                    case POLICY -> builder.policy(entry.getValue());
+                    case POLICY -> {
+                        if (!policyId.equals(entry.getValue())) {
+                            throw new IllegalArgumentException("policy dimension cannot override policy ID");
+                        }
+                    }
                     case IP -> builder.ip(entry.getValue());
                     case ROUTE -> builder.route(entry.getValue());
                     case ATTRIBUTE -> builder.attribute(entry.getKey().name(), entry.getValue());
                     case HEADER -> builder.header(entry.getKey().name(), entry.getValue());
                     case GEO -> builder.geo(entry.getValue());
                     case ROUTE_GROUP -> builder.routeGroup(entry.getValue());
+                    case MISSING -> builder.missing(entry.getKey().name());
                 }
             }
             hashes.add(builder.buildHash(secret));

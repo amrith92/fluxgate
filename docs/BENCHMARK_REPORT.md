@@ -1,3 +1,6 @@
+> Historical baseline only: these measurements predate the hardening debt ledger.
+> They are not proof of its throughput, accuracy, or production readiness.
+
 # FluxGate Verification Benchmark Report
 
 ## Executive Overview

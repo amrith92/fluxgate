@@ -35,12 +35,17 @@ public final class FluxGate {
         }
 
         this.policySet = compiled;
-        this.limiter = FluxGateLimiter.builder()
+        FluxGateLimiter.Builder engineBuilder = FluxGateLimiter.builder()
                 .withPolicySet(compiled)
                 .withShardCapacity(builder.shardCapacity)
                 .withSketch(builder.sketchDepth, builder.sketchWidth)
-                .withRotationPeriod(builder.rotationPeriod)
-                .build();
+                .withRotationPeriod(builder.rotationPeriod);
+        if (builder.leasedQuota) {
+            engineBuilder.withLeasedQuotaShare(builder.quotaShare);
+        } else {
+            engineBuilder.withQuotaShare(builder.quotaShare);
+        }
+        this.limiter = engineBuilder.build();
     }
 
     public RateLimitResult check(RequestContext ctx) {
@@ -56,23 +61,9 @@ public final class FluxGate {
         if (bindings.isEmpty()) {
             return RateLimitResult.allowed();
         }
-        long now = System.nanoTime();
-        boolean allowed = true;
-        long retryAfter = 0L;
-        for (CompiledPolicySet.PolicyBinding binding : bindings) {
-            LimitPolicy policy = binding.policy();
-            for (Long key : binding.keys()) {
-                FluxGateLimiter.RateLimitOutcome outcome = limiter.check(key, policy, now);
-                if (!outcome.allowed()) {
-                    allowed = false;
-                    retryAfter = Math.max(retryAfter, outcome.retryAfterNanos());
-                }
-            }
-        }
-        if (allowed) {
-            return RateLimitResult.allowed();
-        }
-        return RateLimitResult.blocked(RetryAfter.ofNanos(retryAfter));
+        var outcome = limiter.checkBindings(bindings, System.nanoTime());
+        return outcome.allowed() ? RateLimitResult.allowed()
+                : RateLimitResult.blocked(RetryAfter.ofNanos(outcome.retryAfterNanos()));
     }
 
     public List<PolicyDecision> evaluatePolicies(RequestContext ctx) {
@@ -120,34 +111,47 @@ public final class FluxGate {
         private CompiledPolicySet policySet;
         private String policyPath;
         private InputStream policyStream;
-        private String secret = "fluxgate";
+        private String secret = java.util.UUID.randomUUID().toString();
         private int shardCapacity = 65_536;
         private int sketchDepth = 4;
         private int sketchWidth = 1 << 16;
         private Duration rotationPeriod = Duration.ofSeconds(1);
+        private double quotaShare = 1d;
+        private boolean leasedQuota;
 
         public Builder withPolicies(Collection<LimitPolicy> policies) {
+            this.policyPath = null;
+            this.policyStream = null;
             this.policySet = CompiledPolicySet.of(policies);
             return this;
         }
 
         public Builder withPolicySet(CompiledPolicySet policySet) {
+            this.policyPath = null;
+            this.policyStream = null;
             this.policySet = Objects.requireNonNull(policySet, "policySet");
             return this;
         }
 
         public Builder withConfig(Path path) {
+            this.policySet = null;
+            this.policyStream = null;
             this.policyPath = path.toString();
             return this;
         }
 
         public Builder withConfig(InputStream stream) {
-            this.policyStream = stream;
+            this.policySet = null;
+            this.policyPath = null;
+            this.policyStream = Objects.requireNonNull(stream);
             return this;
         }
 
         public Builder withSecret(String secret) {
             this.secret = Objects.requireNonNull(secret, "secret");
+            if (secret.isEmpty()) {
+                throw new IllegalArgumentException("secret must not be empty");
+            }
             return this;
         }
 
@@ -164,6 +168,18 @@ public final class FluxGate {
 
         public Builder withRotationPeriod(Duration period) {
             this.rotationPeriod = period;
+            return this;
+        }
+
+        public Builder withQuotaShare(double share) {
+            this.quotaShare = share;
+            this.leasedQuota = false;
+            return this;
+        }
+
+        public Builder withLeasedQuotaShare(double ceiling) {
+            this.quotaShare = ceiling;
+            this.leasedQuota = true;
             return this;
         }
 

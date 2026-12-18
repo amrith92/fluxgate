@@ -1,37 +1,89 @@
-# Algorithmic Design Deep Dive
+# FluxGate admission and allocation design
 
-FluxGate enforces rate limits through two cooperating tiers that balance precision and scalability. This document describes the request lifecycle, the data structures that back each tier, and the adaptive controls that keep enforcement consistent under changing load.
+## Contract
 
-## Request journey
+For a single local budget with constant rate R and integer effective burst B, the
+admitted count over any elapsed interval t must not exceed B + R*t (up to floating-point
+time representation). A zero limit or an allocated burst of zero denies all requests.
+Positive local policies with configured burst below one retain a one-token initial burst;
+allocations floor the effective global burst so fractional regional shares do not each
+invent a token. `windowSeconds` is accepted for compatibility but is not an admission
+or retry timer. Retry-after reflects token debt at current allocated rate and is a
+lower bound if the allocation changes or a competing key consumes future capacity.
 
-Every decision starts at the policy compiler. YAML rules are flattened into a matcher graph composed of prefix tries for network ranges, wildcard-aware trees for routes, and attribute predicates. The graph is precomputed so that the runtime only performs pointer walks without allocating. Incoming requests are wrapped in lightweight contexts that expose IP, route, and arbitrary attributes. These fields are combined with a per-service secret to produce a stable 64-bit fingerprint, which anchors accounting in both tiers.
+## Bounded debt ledger
 
-Once the fingerprint is available, the runtime chooses a control strategy. A tier manager keeps a hot cache for dominant keys and a probabilistic sketch for the long tail. The manager updates both views on every request so that a key can move fluidly between tiers as traffic fluctuates.
+Each policy splits its configured depth, width and exact cache capacity across up to
+64 hash stripes. A stripe serializes admission and keeps a virtual clock in permit units.
+Elapsed monotonic time advances the clock at the current grant rate (the smaller of the
+previous and new observed rate at a change). This deliberately avoids retroactively
+crediting the elapsed interval at a newly increased rate.
 
-## Tier A — precise guardianship
+For key k, let A be virtual arrival time and T be virtual permit debt (the theoretical
+arrival time). The next debt is max(A,T)+1. Admit only when next debt <= A+B.
+On commit the exact resident, if any, is updated and **every** salted sketch row at k's
+position stores max(previous cell, next debt). On a cold lookup use the minimum of its
+cells as T. Therefore existing debt is never reduced by another key's writes. Collision
+bias is conservative, not an exact count-min frequency error guarantee.
 
-The hot tier focuses on keys that dominate throughput. Admission begins with a probation ring buffer that filters single-hit noise before keys enter the main cache. Residency is governed by a TinyLFU-style frequency sketch that approximates recent popularity with minimal memory. When a key survives the probation period and earns enough frequency, it is granted a dedicated exact limiter.
+Hot admission is driven by repeated attempts; the exact resident is seeded from the
+conservative debt estimate. An exact resident bypasses collision debt from other keys
+while resident. Eviction remains safe because all accepted debt was mirrored. Rebasing
+virtual time subtracts the common baseline from sketch cells and discards cached hot
+state; a subsequent miss recovers conservative debt. This bounds floating-point
+magnitude, but rebasing costs O(depth*width) for one stripe and must be profiled.
+No fixed-window reset is used for enforcement.
 
-Each exact limiter implements the Generalized Cell Rate Algorithm with lock-free compare-and-swap loops. The limiter stores the theoretical next-allowed arrival time in nanoseconds. On every request it subtracts the current time, decides whether the new arrival fits inside the configured burst envelope, and either grants the request or returns a precise retry-after interval. Because the state lives in a single atomic primitive, hot keys can be updated concurrently without global locks.
+## Composition
 
-## Tier B — probabilistic stewardship
+Compile match predicates separately from explicit `keyBy` scopes. All matched policies
+produce independent budget bindings. For n independent dimensions (plus m route-group
+memberships), explicit planning is linear in n+m, not the product of cardinalities.
+A separate policy with `keyBy: [policy]` provides an aggregate ceiling regardless of
+caller identity. Legacy tuple semantics are retained for policies without `keyBy` and
+bounded to 256 contexts. Ambiguous legacy conjunctions never silently skip enforcement.
 
-Keys that remain outside the hot cache are tracked by a count-min sketch with logarithmic counters. The sketch is laid out in slices; each slice covers a time window, and writes lazily reset stale cells the first time a request enters a fresh window. A rotor periodically advances the active slice to prevent counts from accumulating indefinitely. This approach ensures the sketch approximates request volume while keeping memory bounded.
+A request gathers unique keys by policy and stripe, acquires affected locks in sorted
+(policy ID, stripe index) order, prepares all decisions, and commits only if all allow.
+Frequency/cache metadata may change on denied attempts but debt does not. Diagnostic
+callbacks run after lock release and cannot retroactively change admission. One matched
+request contributes one offered-demand sample and one outcome, not one per binding.
 
-Detecting heavy hitters relies on a companion structure inspired by HeavyKeeper. Each request hashes into candidate slots that remember the currently suspected key and a decaying score. Matching requests refresh the score; mismatches decay it until a new candidate displaces the old one. When the score crosses a threshold, the key is promoted into Tier A. The same structure can emit ranked lists that feed heatmap diagnostics.
+## Regional isolation and adaptation
 
-## Adaptive quota sharing
+Let the operator assign ceiling c_i to each JVM i with 0 <= c_i <= 1, and ensure
+sum(c_i) <= 1 for every global budget. In static mode a_i=c_i. In leased mode
+0 <= a_i(t) <= c_i while the trusted grant is fresh and a_i(t)=0 otherwise.
+Locally enforce rate R*a_i and burst floor(B*a_i). Thus at a fixed assignment the
+aggregate configured rate and bursts cannot exceed R and B respectively. A region's
+offered traffic cannot change its entitlement or reduce other regions' ceilings.
+This is intentionally reservation-based: idle quota is not automatically stolen or
+borrowed by a busy region.
 
-FluxGate often operates alongside other instances that share a global budget. To stay fair, every instance maintains an exponentially weighted moving average of observed queries per second. Optional gossip feeds provide cluster-wide estimates. A scaling component multiplies the configured global limit by the local share and clamps the result so that every instance receives at least a trickle of capacity. The runtime records the derived limit, the observed load, and the moving average so operators can reason about how quotas evolve over time.
+An allocator can reduce grants based on trusted downstream capacity, health, verified
+work and operator policy. It must never infer entitlement directly from raw offered
+QPS. Keep grant issuance authenticated and monotonic per JVM; reject stale generations,
+out-of-range assignments and TTLs above five minutes. Lease age is measured locally
+after verified receipt. The library has no cross-region gossip consensus, transport,
+persistent lease epoch or identity authority. The operator must prevent replay across
+restarts and overlapping assignments when moving ceilings between JVMs. New JVMs
+must not repeatedly restart into fresh burst capacity if a strict global cap is needed.
+Exact burst conservation across restarts requires durable or coordinated quota state.
 
-## Concurrency posture
+EWMA and cluster QPS hints remain observability signals, with expiring hints and no
+influence on admission. `adaptiveState().share()` is a demand ratio; use
+`quotaShare(now)` to inspect the actual enforcement share.
 
-Hot-tier caches rely on short synchronized sections to protect eviction metadata, but the critical region is small because eviction samples only touch a handful of candidates. Exact limiters, sketches, and adaptive estimators all use atomic primitives to avoid blocking. Rotations in the sketch and adaptive state snapshots run under single-writer guards, ensuring only one thread pays the cost of resetting counters. The resulting pipeline keeps latency predictable even when multiple threads hammer the same keys.
+## Trade-offs and non-goals
 
-## Observability thread
+A bounded approximate long-tail ledger necessarily risks false positives as collisions
+increase. An aggregate budget protects downstream capacity, but does not guarantee
+legitimate-user fairness within a single exhausted budget. Assign independently
+reserved budgets to authenticated and anonymous traffic when required; cap their total.
+Do not use untrusted headers or raw path IDs to derive aggregate budgets.
 
-FluxGate emits events at two layers. Immediate decisions (allowed, throttled, retry-after) funnel into an abstract metrics interface so integrators can bridge into Micrometer, Dropwizard, or bespoke sinks. In parallel, an in-memory statistics view accumulates counters, the latest adaptive scaling state, and the current heavy-hitter list. Operators combine both streams to diagnose policy behavior, verify cache residency, and tune limits without touching the hot path.
-
-## Future explorations
-
-The current design emphasizes local decision making. Future work could explore optional replication of sketch deltas, richer adaptive inputs such as downstream saturation, or pluggable eviction strategies that adapt to bursty tenants. These enhancements would extend the existing architecture without rewriting the hot path or policy compiler.
+Exact hot-key operations still serialize within a stripe; all checks consult shared
+offered-demand telemetry. HMAC, policy evaluation, locking, memory, collision rates,
+rebase tail latency and malicious churn all require fresh benchmarks. This design makes
+no unmeasured throughput or p99 claims. Standalone GCRA and count sketches remain
+available but are not the enforcement authority.

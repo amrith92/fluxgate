@@ -31,8 +31,8 @@ public final class HybridHotKeyCache<K, V> {
         if (probationTarget >= capacity) {
             probationTarget = Math.max(0, capacity - 1);
         }
-        this.probationCapacity = Math.max(1, probationTarget);
-        this.mainCapacity = Math.max(1, capacity - probationCapacity);
+        this.probationCapacity = Math.min(capacity, Math.max(1, probationTarget));
+        this.mainCapacity = capacity - probationCapacity;
         this.mainCache = new LinkedHashMap<>(capacity, 0.75f, true);
         this.probationQueue = new LinkedHashMap<>(probationCapacity, 0.75f, false) {
             @Override
@@ -40,7 +40,8 @@ public final class HybridHotKeyCache<K, V> {
                 return size() > HybridHotKeyCache.this.probationCapacity;
             }
         };
-        this.frequencySketch = new FrequencySketch<>(DEFAULT_DEPTH, DEFAULT_WIDTH);
+        int sketchWidth = Math.min(DEFAULT_WIDTH, Integer.highestOneBit(Math.max(16, capacity)));
+        this.frequencySketch = new FrequencySketch<>(DEFAULT_DEPTH, sketchWidth);
     }
 
     public synchronized V getOrCompute(K key, Supplier<V> supplier) {
@@ -97,6 +98,9 @@ public final class HybridHotKeyCache<K, V> {
     }
 
     private void considerAdmission(K key, CacheEntry<V> entry, long now) {
+        if (mainCapacity == 0) {
+            return;
+        }
         boolean hasHistory = entry.admissionTick < now;
         if (mainCache.size() < mainCapacity) {
             if (hasHistory || frequencySketch.estimate(key) > 1) {

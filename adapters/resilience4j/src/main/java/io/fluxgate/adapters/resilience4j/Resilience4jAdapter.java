@@ -1,10 +1,12 @@
 package io.fluxgate.adapters.resilience4j;
 
-import io.fluxgate.core.FluxGateLimiter;
 import io.fluxgate.core.FluxGateLimiter.RateLimitOutcome;
+import io.fluxgate.core.FluxGateLimiter;
+import io.fluxgate.core.policy.CompiledPolicySet;
 import io.fluxgate.core.policy.LimitPolicy;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
 
@@ -25,13 +27,18 @@ public final class Resilience4jAdapter {
     }
 
     public boolean tryAcquire(long keyHash) {
-        CachedOutcome outcome = evaluate(keyHash);
-        return outcome.outcome().allowed();
+        RateLimitOutcome outcome = acquire(keyHash);
+        cachedOutcome.set(new CachedOutcome(keyHash, outcome));
+        return outcome.allowed();
     }
 
     public Duration retryAfter(long keyHash) {
         CachedOutcome cached = cachedOutcome.get();
-        CachedOutcome outcome = cached != null && cached.keyHash() == keyHash ? cached : evaluate(keyHash);
+        if (cached == null || cached.keyHash() != keyHash) {
+            cachedOutcome.remove();
+            throw new IllegalStateException("retryAfter requires a preceding tryAcquire for the same key");
+        }
+        CachedOutcome outcome = cached;
         try {
             if (outcome.outcome().allowed()) {
                 return Duration.ZERO;
@@ -42,12 +49,17 @@ public final class Resilience4jAdapter {
         }
     }
 
-    private CachedOutcome evaluate(long keyHash) {
+    /** Preferred single-call API; no ThreadLocal or accidental quota consumption. */
+    public RateLimitOutcome acquire(long keyHash) {
+        cachedOutcome.remove();
         LimitPolicy policy = policyLookup.apply(keyHash);
-        RateLimitOutcome outcome = limiter.check(keyHash, policy, System.nanoTime());
-        CachedOutcome cached = new CachedOutcome(keyHash, outcome);
-        cachedOutcome.set(cached);
-        return cached;
+        return limiter.check(keyHash, policy, System.nanoTime());
+    }
+
+    /** Compositional adapter entry point using the same transaction as the public API. */
+    public RateLimitOutcome acquireBindings(List<CompiledPolicySet.PolicyBinding> bindings) {
+        cachedOutcome.remove();
+        return limiter.checkBindings(bindings, System.nanoTime());
     }
 
     private record CachedOutcome(long keyHash, RateLimitOutcome outcome) {

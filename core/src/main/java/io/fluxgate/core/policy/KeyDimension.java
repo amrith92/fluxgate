@@ -1,5 +1,6 @@
 package io.fluxgate.core.policy;
 
+import java.util.Locale;
 import java.util.Objects;
 
 /**
@@ -10,6 +11,13 @@ public record KeyDimension(KeyDimensionType type, String name) {
 
     public KeyDimension {
         Objects.requireNonNull(type, "type");
+        if (type == KeyDimensionType.HEADER) {
+            name = Objects.requireNonNull(name).toLowerCase(Locale.ROOT);
+        }
+    }
+
+    public static KeyDimension missing(KeyDimension dimension) {
+        return new KeyDimension(KeyDimensionType.MISSING, dimension.type().name() + ":" + dimension.name());
     }
 
     public static KeyDimension policy() {

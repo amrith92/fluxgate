@@ -1,78 +1,93 @@
 package io.fluxgate.core.policy;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.TreeMap;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
+/** Canonical, domain-separated, length-prefixed HMAC-SHA256 key derivation. */
 public final class KeyBuilder {
 
-    private final Map<String, String> attributes = new LinkedHashMap<>();
+    private final Map<String, String> attributes = new TreeMap<>();
 
     private KeyBuilder() {
-        // no-op
     }
 
     public static KeyBuilder of() {
         return new KeyBuilder();
     }
 
-    public KeyBuilder attribute(String name, String value) {
+    private KeyBuilder value(String namespace, String name, String value) {
         if (value != null) {
-            attributes.put(name, value);
+            attributes.put(namespace + ":" + Objects.requireNonNull(name), value);
         }
         return this;
     }
 
-    public KeyBuilder attributes(Map<String, String> attributes) {
-        if (attributes != null) {
-            attributes.forEach(this::attribute);
+    public KeyBuilder attribute(String name, String value) {
+        return value("attribute", name, value);
+    }
+
+    public KeyBuilder attributes(Map<String, String> values) {
+        if (values != null) {
+            values.forEach(this::attribute);
         }
         return this;
     }
 
     public KeyBuilder ip(String ip) {
-        return attribute("ip", ip);
+        return value("ip", "", PatriciaTrie.canonical(ip));
     }
 
     public KeyBuilder route(String route) {
-        return attribute("route", route);
+        return value("route", "", route == null ? null : "/" + RouteTrie.normalize(route));
     }
 
     public KeyBuilder header(String name, String value) {
-        return attribute("header:" + name, value);
+        return value("header", name.toLowerCase(Locale.ROOT), value);
     }
 
     public KeyBuilder geo(String geo) {
-        return attribute("geo", geo);
+        return value("geo", "", geo);
     }
 
     public KeyBuilder routeGroup(String group) {
-        return attribute("routeGroup", group);
+        return value("routeGroup", "", group);
     }
 
     public KeyBuilder policy(String policyId) {
-        return attribute("policy", policyId);
+        return value("policy", "", policyId);
+    }
+
+    KeyBuilder missing(String name) {
+        return value("missing", name, "");
     }
 
     public long buildHash(String secret) {
-        StringBuilder builder = new StringBuilder();
-        attributes.forEach((k, v) -> builder.append(k).append('=').append(v).append('\n'));
-        return hash(builder.toString(), secret);
-    }
-
-    private long hash(String value, String secret) {
+        if (secret == null || secret.isEmpty()) {
+            throw new IllegalArgumentException("secret must not be empty");
+        }
         try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            digest.update(secret.getBytes(StandardCharsets.UTF_8));
-            byte[] hash = digest.digest(value.getBytes(StandardCharsets.UTF_8));
-            long result = 0L;
-            for (int i = 0; i < Math.min(8, hash.length); i++) {
-                result = (result << 8) | (hash[i] & 0xff);
-            }
-            return result;
-        } catch (Exception e) {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            mac.update((byte) 1);
+            attributes.forEach((name, value) -> {
+                append(mac, name);
+                append(mac, value);
+            });
+            return ByteBuffer.wrap(mac.doFinal()).getLong();
+        } catch (java.security.GeneralSecurityException e) {
             throw new IllegalStateException("Unable to hash key", e);
         }
+    }
+
+    private static void append(Mac mac, String value) {
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        mac.update(ByteBuffer.allocate(Integer.BYTES).putInt(bytes.length).array());
+        mac.update(bytes);
     }
 }
