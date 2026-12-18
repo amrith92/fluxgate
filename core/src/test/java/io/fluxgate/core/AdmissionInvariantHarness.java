@@ -1,12 +1,15 @@
 package io.fluxgate.core;
 
+import io.fluxgate.core.adaptive.StaticQuotaPlan;
 import io.fluxgate.core.observability.FluxGateMetrics;
 import io.fluxgate.core.policy.CompiledPolicySet;
 import io.fluxgate.core.policy.KeyBuilder;
 import io.fluxgate.core.policy.LimitPolicy;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -31,11 +34,13 @@ public final class AdmissionInvariantHarness {
         independentPolicies();
         adaptiveHotKey();
         regionalIsolation();
+        staticPlanAndRestart();
+        leaseGapAndPolicyConflict();
         randomizedEnvelope();
         monotonicClock();
         telemetryIsolation();
         keyCanonicalization();
-        System.out.println("PASS: 13 admission invariant scenarios");
+        System.out.println("PASS: 15 admission invariant scenarios");
     }
 
     private static FluxGateLimiter limiter(int capacity, int width) {
@@ -189,6 +194,57 @@ public final class AdmissionInvariantHarness {
             total += admitted;
         }
         check(total == 100, "aggregate regional bursts bounded");
+    }
+
+    private static void staticPlanAndRestart() {
+        var plan = StaticQuotaPlan.weighted(Map.of("kr-1", 5L, "tw-1", 3L, "kr-2", 2L));
+        BigDecimal sum = plan.shares().values().stream().map(BigDecimal::new)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        check(sum.compareTo(BigDecimal.ONE) <= 0, "floating point shares conserve capacity");
+        var policy = new LimitPolicy("restart", 10, 10, 60);
+        for (int restart = 0; restart < 10; restart++) {
+            var gate = FluxGateLimiter.builder().withStaticQuotaPlan(plan, "kr-1")
+                    .withShardCapacity(16).withSketch(2, 32).build();
+            // No fresh burst on a restarted process, regardless of observed request volume.
+            for (int i = 0; i < 100; i++) {
+                check(!gate.check(1, policy, 0).allowed(), "empty start denies an immediate herd");
+            }
+            check(!gate.check(2, policy, 0).allowed(), "empty start applies to unseen keys");
+            check(!gate.check(1, policy, 199_999_999L).allowed(), "no early refill");
+            check(gate.check(1, policy, 200_000_000L).allowed(), "one permit refills");
+            check(!gate.check(1, policy, 200_000_000L).allowed(), "no excess refill");
+        }
+        try {
+            plan.shareFor("unknown");
+            throw new AssertionError("unknown plan member");
+        } catch (IllegalArgumentException expected) {
+            // expected
+        }
+        try {
+            StaticQuotaPlan.weighted(Map.of("bad", -1L));
+            throw new AssertionError("invalid plan");
+        } catch (IllegalArgumentException expected) {
+            // expected
+        }
+    }
+
+    private static void leaseGapAndPolicyConflict() {
+        var gate = FluxGateLimiter.builder().withLeasedQuotaShare(1).withShardCapacity(4)
+                .withSketch(2, 64).build();
+        var policy = new LimitPolicy("lease-gap", 1, 1, 60);
+        gate.installQuotaLease(1, 1, Duration.ofSeconds(1), 0);
+        check(gate.check(1, policy, 0).allowed(), "initial grant");
+        gate.installQuotaLease(1, 2, Duration.ofSeconds(5), 10 * SECOND);
+        check(!gate.check(1, policy, 10 * SECOND).allowed(), "grant gap cannot retroactively refill");
+        check(gate.check(1, policy, 11 * SECOND).allowed(), "grant refills with continuous ownership");
+        check(!gate.check(1, policy, 15 * SECOND).allowed(), "expiry denies");
+        check(!gate.check(1, policy, 11 * SECOND).allowed(), "old sample cannot revive expired grant");
+        try {
+            gate.check(1, new LimitPolicy("lease-gap", 100, 100, 60), 15 * SECOND);
+            throw new AssertionError("policy ID must not be reused with different limits");
+        } catch (IllegalArgumentException expected) {
+            // expected
+        }
     }
 
     private static void randomizedEnvelope() {

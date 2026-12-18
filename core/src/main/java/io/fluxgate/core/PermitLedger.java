@@ -29,6 +29,8 @@ final class PermitLedger {
     private long lastNanos;
     private double virtualNow;
     private double previousRate;
+    private long previousGeneration;
+    private double initialDebt;
 
     PermitLedger(int capacity, int depth, int width, Duration observationWindow) {
         this.capacity = capacity;
@@ -42,16 +44,25 @@ final class PermitLedger {
         this.observations = new CountMinLogSketch(depth, width, observationWindow);
     }
 
-    void advance(long now, double rate) {
+    long effectiveNow(long now) {
+        return initialized && now - lastNanos < 0 ? lastNanos : now;
+    }
+
+    void advance(long now, double rate, long generation, double coldStartDebt) {
         if (!initialized) {
             initialized = true;
             lastNanos = now;
             previousRate = rate;
+            previousGeneration = generation;
+            initialDebt = coldStartDebt;
             return;
         }
         long elapsed = now - lastNanos;
         if (elapsed > 0) {
-            virtualNow += elapsed / 1_000_000_000d * Math.min(previousRate, rate);
+            // No retroactive refill over an unknown gap between distinct grants.
+            if (previousGeneration == generation) {
+                virtualNow += elapsed / 1_000_000_000d * Math.min(previousRate, rate);
+            }
             lastNanos = now;
             if (virtualNow >= REBASE_AT) {
                 // The mirrored ledger is authoritative on every cache miss.
@@ -61,10 +72,12 @@ final class PermitLedger {
                     }
                 }
                 hot = new HybridHotKeyCache<>(capacity);
+                initialDebt = Math.max(0d, initialDebt - virtualNow);
                 virtualNow = 0d;
             }
         }
         previousRate = rate;
+        previousGeneration = generation;
     }
 
     Prepared prepare(long key, double rate, double burst) {
@@ -112,7 +125,7 @@ final class PermitLedger {
         for (int row = 0; row < debt.length; row++) {
             min = Math.min(min, debt[row][index(key, row)]);
         }
-        return min;
+        return Math.max(initialDebt, min);
     }
 
     private int index(long key, int row) {
