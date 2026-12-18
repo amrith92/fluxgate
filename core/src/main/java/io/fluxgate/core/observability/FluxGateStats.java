@@ -3,35 +3,48 @@ package io.fluxgate.core.observability;
 import io.fluxgate.core.adaptive.EwmaTrafficEstimator;
 
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.LongAdder;
 
 public final class FluxGateStats {
 
-    private final AtomicLong totalRequests = new AtomicLong();
-    private final AtomicLong blockedRequests = new AtomicLong();
+    private final LongAdder totalRequests = new LongAdder();
+    private final LongAdder blockedRequests = new LongAdder();
     private final AtomicReference<EwmaTrafficEstimator.AdaptiveState> adaptiveState =
             new AtomicReference<>();
 
     public void onAllowed() {
-        totalRequests.incrementAndGet();
+        totalRequests.increment();
     }
 
     public void onBlocked() {
-        blockedRequests.incrementAndGet();
-        totalRequests.incrementAndGet();
+        blockedRequests.increment();
+        totalRequests.increment();
     }
 
     public void onAdaptiveUpdate(EwmaTrafficEstimator.AdaptiveState state) {
-        adaptiveState.set(state);
+        updateAdaptiveIfNewer(state);
+    }
+
+    /** Publishes a new diagnostic snapshot once, rather than writing a shared cache line per request. */
+    public boolean updateAdaptiveIfNewer(EwmaTrafficEstimator.AdaptiveState state) {
+        for (;;) {
+            var previous = adaptiveState.get();
+            if (previous == state || (previous != null && state.updatedAtNanos() - previous.updatedAtNanos() < 0)) {
+                return false;
+            }
+            if (adaptiveState.compareAndSet(previous, state)) {
+                return true;
+            }
+        }
     }
 
     public long totalRequests() {
-        return totalRequests.get();
+        return totalRequests.sum();
     }
 
     public long blockedRequests() {
-        return blockedRequests.get();
+        return blockedRequests.sum();
     }
 
     public EwmaTrafficEstimator.AdaptiveState adaptiveState() {

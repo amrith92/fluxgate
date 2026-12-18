@@ -31,6 +31,7 @@ public final class AdmissionInvariantHarness {
         collisionsAreConservative();
         atomicBindings();
         concurrentBurst();
+        concurrentComposite();
         independentPolicies();
         adaptiveHotKey();
         regionalIsolation();
@@ -40,12 +41,51 @@ public final class AdmissionInvariantHarness {
         monotonicClock();
         telemetryIsolation();
         keyCanonicalization();
-        System.out.println("PASS: 15 admission invariant scenarios");
+        System.out.println("PASS: 16 admission invariant scenarios");
     }
 
     private static FluxGateLimiter limiter(int capacity, int width) {
         return FluxGateLimiter.builder().withShardCapacity(capacity).withSketch(4, width)
                 .withRotationPeriod(Duration.ofMillis(5)).build();
+    }
+
+    private static void concurrentComposite() throws Exception {
+        var limiter = limiter(128, 4096);
+        var a = new LimitPolicy("a", 1, 31, 60);
+        var b = new LimitPolicy("b", 1, 31, 60);
+        var bindingsA = new CompiledPolicySet.PolicyBinding(a, List.of(13L, 13L, 19L));
+        var bindingsB = new CompiledPolicySet.PolicyBinding(b, List.of(42L));
+        var forward = List.of(bindingsA, bindingsB, bindingsA);
+        var reverse = List.of(bindingsB, bindingsA);
+        var accepted = new AtomicInteger();
+        var pool = Executors.newFixedThreadPool(8);
+        try {
+            var start = new CountDownLatch(1);
+            var done = new CountDownLatch(8);
+            for (int i = 0; i < 8; i++) {
+                final var targets = i % 2 == 0 ? forward : reverse;
+                pool.submit(() -> {
+                    try {
+                        start.await();
+                        for (int j = 0; j < 1_000; j++) {
+                            if (limiter.checkBindings(targets, 0).allowed()) {
+                                accepted.incrementAndGet();
+                            }
+                        }
+                    } finally {
+                        done.countDown();
+                    }
+                    return null;
+                });
+            }
+            start.countDown();
+            check(done.await(30, TimeUnit.SECONDS), "reversed lock order must not deadlock");
+            check(accepted.get() == 31, "concurrent duplicate dimensions must charge once");
+            check(!limiter.check(13, a, 0).allowed() && !limiter.check(19, a, 0).allowed()
+                    && !limiter.check(42, b, 0).allowed(), "all composite budgets must be spent");
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     private static void burstAndFractionalRate() {

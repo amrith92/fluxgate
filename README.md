@@ -88,24 +88,36 @@ All matching policies are enforced; `firstMatch` remains a legacy lookup helper,
 the enforcement contract. Policies without `keyBy` retain legacy matcher-derived tuples
 for compatibility (bounded to 256 contexts); prefer explicit scopes for new deployments.
 The YAML loader rejects invalid structures, duplicate IDs and unsupported fields. An
-explicit empty policy list allows traffic; unmatched requests also allow. Provide a
-catch-all policy for default-deny behavior.
+explicit empty policy list allows traffic; unmatched requests also allow. Explicitly
+match and disable any routes that must deny by default; a blanket deny policy would
+also deny otherwise allowed requests under all-match enforcement.
 
 ## Regional capacity isolation
 
-Configure the *per-JVM* share of the global budget, not the observed fraction of traffic.
+The default is standalone admission. No quota service, network, gossip, or
+external datastore is needed. For a deployment-wide budget, use a common immutable
+weight plan with unique, non-overlapping JVM member identities:
 
 ```java
+StaticQuotaPlan plan = StaticQuotaPlan.weighted(Map.of(
+        "kr-0", 30L, "kr-1", 30L, "tw-0", 40L));
 FluxGate gate = FluxGate.builder()
         .withPolicySet(policies)
-        .withQuotaShare(0.25)
+        .withStaticQuotaPlan(plan, "kr-0")
         .build();
 ```
 
-For a global rate of 1,000/s and burst of 100, this JVM receives at most 250/s and
-25 burst tokens. Sum of configured JVM ceilings must not exceed one. A region with
-multiple instances must subdivide its regional ceiling among those instances.
-Raw local or gossip QPS does not expand the allocation.
+For a global rate of 1,000/s and burst of 100, the plan assigns roughly 300/s
+and at most 30 burst tokens to each KR instance and 400/s and at most 40 to TW.
+Rate and burst rounding is conservative. The plan starts with empty buckets by
+default on each process start, preventing repeated restart bursts without storage;
+each newly touched stripe must first refill. `withQuotaShare(0.25)` is a simpler
+manual alternative; use `withEmptyStart(true)` for conservative restart behavior.
+Raw local or gossip QPS cannot expand any allocation. Membership changes require
+non-overlapping assignments; do not run two live instances under the same identity.
+
+An optional allocator may reduce and renew grants within a preassigned hard ceiling.
+It is not required by either standalone or static-plan deployments.
 
 For adaptive grants without untrusted traffic controlling capacity:
 
@@ -123,6 +135,31 @@ rejected. Missing/expired grants deny admission; there is no fallback to a full 
 Rates retain fractional precision and integer bursts are floored; if the allocated burst
 is below one, admission is disabled for that budget. Set sufficiently large global burst
 or allocate an entire token to the intended instance. See the design for rollout caveats.
+
+## Isolated traffic-class reserves
+
+Replace an aggregate route budget with a partition if verified work needs guaranteed
+capacity independent of an anonymous flood:
+
+```yaml
+policies:
+  - id: reset-route
+    limitPerSecond: 1000
+    burst: 100
+    match: {route: '/reset-password/**'}
+    partition:
+      attribute: trustedClass
+      shares: {verified: 0.8, unverified: 0.2}
+      fallback: unverified
+```
+
+Exactly one class is selected, and missing or unknown classes select the fallback.
+Each class has a disjoint policy ledger; capacities sum to at most the original
+rate and burst, subject to conservative rounding and per-JVM shares. Other
+independent policies still apply. Never source the classification from an
+unverified client header. An additional shared budget with a smaller capacity
+can still starve verified requests, and an attacker who qualifies as verified can
+consume that class's reserve. Idle capacity is not automatically lent across classes.
 
 ## Building
 
