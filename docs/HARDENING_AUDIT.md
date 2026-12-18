@@ -63,7 +63,30 @@ results do not establish adversarial worst-case bounds, fairness, or p99 latency
 - Request-local HMAC reuse, deduplicated sorted transaction targets, striped locks,
   lock-free per-attempt telemetry between rollovers, and concurrent composition tests.
 - JMH admission smoke added to Java 21 CI, covering hot, unique and composite
-  paths with GC, throughput/goodput and sampled latency JSON results.
+  paths (including the API facade and HMAC) with GC, throughput/goodput and sampled
+  latency JSON results.
+
+### Regional fixed-load isolation (local logical-clock experiment)
+
+A 50/30/20 static member allocation, 80/20 verified/anonymous split and empty
+startup, 60 simulated seconds. The attacked member receives 1M anonymous requests
+against one aggregate route budget; the other members receive normal anonymous
+traffic. Verified demand is 50% of each member's configured verified share and
+uses distinct account keys in an independent policy. No allocator, network,
+storage, or periodic membership updates participate.
+
+| Member | Anonymous admitted/offered | Verified admitted/offered |
+| --- | ---: | ---: |
+| Attacked (50%) | 6,000 / 1,000,000 | 11,961 / 12,000 (99.675%) |
+| Member B (30%) | 1,800 / 1,800 | 7,161 / 7,200 (99.458%) |
+| Member C (20%) | 1,200 / 1,200 | 4,760 / 4,800 (99.167%) |
+
+These are one local run, not a real distributed load test. A threshold of 98%
+verified goodput including empty-start warmup is asserted in the regression
+suite. Salts are random, so exact goodput can vary slightly. Class membership
+is predetermined; the experiment does not evaluate attacker classification.
+The shared first-observation empty-start epoch avoids penalizing each newly
+touched stripe separately without permitting a fresh restart burst.
 
 ## Remaining production gates
 

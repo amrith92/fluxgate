@@ -111,7 +111,7 @@ For a global rate of 1,000/s and burst of 100, the plan assigns roughly 300/s
 and at most 30 burst tokens to each KR instance and 400/s and at most 40 to TW.
 Rate and burst rounding is conservative. The plan starts with empty buckets by
 default on each process start, preventing repeated restart bursts without storage;
-each newly touched stripe must first refill. `withQuotaShare(0.25)` is a simpler
+lazy stripes inherit only the refill earned since the first observed request. `withQuotaShare(0.25)` is a simpler
 manual alternative; use `withEmptyStart(true)` for conservative restart behavior.
 Raw local or gossip QPS cannot expand any allocation. Membership changes require
 non-overlapping assignments; do not run two live instances under the same identity.

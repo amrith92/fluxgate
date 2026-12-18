@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Local rate limiter. Admission is atomic across all bindings of a request.
@@ -37,6 +38,7 @@ public final class FluxGateLimiter {
     private final int width;
     private final Duration observationWindow;
     private final boolean emptyOnStart;
+    private final AtomicReference<Long> emptyStartEpoch = new AtomicReference<>();
 
     public FluxGateLimiter(Builder builder) {
         maxPolicies = builder.maxPolicies;
@@ -71,7 +73,8 @@ public final class FluxGateLimiter {
             var grant = allocation.snapshot(effectiveNow);
             double share = grant.share();
             double rate = limitScaler.scale(policy.limitPerSecond(), share);
-            ledger.advance(effectiveNow, rate, grant.generation(), initialDebt(policy));
+            ledger.advance(effectiveNow, rate, grant.generation(),
+                    initialDebt(ledger, policy, grant, effectiveNow, rate));
             PermitLedger.Prepared prepared = ledger.prepare(keyHash, rate, allocatedBurst(policy, share));
             if (prepared.retryNanos() == 0) {
                 ledger.commit(prepared);
@@ -144,7 +147,8 @@ public final class FluxGateLimiter {
                 if (target.ledger != previous) {
                     rate = limitScaler.scale(target.policy.limitPerSecond(), share);
                     burst = allocatedBurst(target.policy, share);
-                    target.ledger.advance(effectiveNow, rate, grant.generation(), initialDebt(target.policy));
+                    target.ledger.advance(effectiveNow, rate, grant.generation(),
+                            initialDebt(target.ledger, target.policy, grant, effectiveNow, rate));
                     previous = target.ledger;
                 }
                 target.prepared = target.ledger.prepare(target.key, rate, burst);
@@ -261,8 +265,25 @@ public final class FluxGateLimiter {
         return stats;
     }
 
-    private double initialDebt(LimitPolicy policy) {
-        return emptyOnStart ? allocatedBurst(policy, allocation.ceiling()) : 0d;
+    private double initialDebt(PermitLedger ledger, LimitPolicy policy, QuotaAllocation.Snapshot grant,
+                               long now, double rate) {
+        if (!emptyOnStart || ledger.initialized()) {
+            return 0d;
+        }
+        double debt = allocatedBurst(policy, allocation.ceiling());
+        if (grant.generation() != -1L) {
+            // For leases, a lazy stripe has no evidence of continuous ownership.
+            return debt;
+        }
+        Long origin = emptyStartEpoch.get();
+        if (origin == null) {
+            emptyStartEpoch.compareAndSet(null, now);
+            origin = emptyStartEpoch.get();
+        }
+        // A static allocation is continuously owned from the first observed request.
+        // Lazy stripes get exactly the refill they would have had if initialized then.
+        long elapsed = Math.max(0L, now - origin);
+        return Math.max(0d, debt - elapsed / 1_000_000_000d * rate);
     }
 
     private static double allocatedBurst(LimitPolicy policy, double share) {

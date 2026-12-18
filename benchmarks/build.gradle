@@ -5,6 +5,7 @@ plugins {
 
 dependencies {
     jmh project(':core')
+    jmh project(':api')
 }
 
 java {
