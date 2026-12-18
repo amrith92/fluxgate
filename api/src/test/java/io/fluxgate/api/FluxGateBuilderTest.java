@@ -1,5 +1,8 @@
 package io.fluxgate.api;
 
+import io.fluxgate.core.adaptive.StaticQuotaPlan;
+import io.fluxgate.core.policy.CompiledPolicySet;
+import io.fluxgate.core.policy.LimitPolicy;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
@@ -8,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -85,6 +89,27 @@ class FluxGateBuilderTest {
 
         // ensure limiter is accessible and non-null
         assertThat(fg.limiter()).isNotNull();
+    }
+
+    @Test
+    void staticPlanAndEmptyStartRequireNoCoordinator() {
+        var plan = StaticQuotaPlan.weighted(Map.of("a", 1L, "b", 1L));
+        var fg = FluxGate.builder().withPolicySet(CompiledPolicySet.of(List.of(new LimitPolicy("p", 2, 2, 60))))
+                .withStaticQuotaPlan(plan, "b").withEmptyStart(true).withMaxPolicies(2).build();
+        assertThat(fg.limiter().quotaShare(0)).isEqualTo(0.5);
+        var ctx = new SimpleContext("127.0.0.1", "/x");
+        assertThat(fg.evaluatePolicies(ctx)).hasSize(1);
+        assertThat(fg.check(ctx).isAllowed()).isFalse();
+    }
+
+    @Test
+    void leasedModeIsExplicitAndQuotaShareCanRestoreLocalMode() {
+        var ctx = new SimpleContext("127.0.0.1", "/x");
+        var leased = FluxGate.builder().withLeasedQuotaShare(1d).build();
+        assertThat(leased.check(ctx).isAllowed()).isFalse();
+        var local = FluxGate.builder().withLeasedQuotaShare(1d).withQuotaShare(1d).build();
+        assertThat(local.check(ctx).isAllowed()).isTrue();
+        assertThrows(IllegalArgumentException.class, () -> FluxGate.builder().withSecret(""));
     }
 
     private record SimpleContext(String ip, String route) implements FluxGate.RequestContext {

@@ -3,6 +3,7 @@ package io.fluxgate.core;
 import io.fluxgate.core.adaptive.EwmaTrafficEstimator;
 import io.fluxgate.core.adaptive.LimitScaler;
 import io.fluxgate.core.adaptive.QuotaAllocation;
+import io.fluxgate.core.adaptive.StaticQuotaPlan;
 import io.fluxgate.core.observability.FluxGateMetrics;
 import io.fluxgate.core.observability.FluxGateStats;
 import io.fluxgate.core.policy.CompiledPolicySet;
@@ -36,6 +37,7 @@ public final class FluxGateLimiter {
     private final int depth;
     private final int width;
     private final Duration observationWindow;
+    private final boolean emptyOnStart;
 
     public FluxGateLimiter(Builder builder) {
         maxPolicies = builder.maxPolicies;
@@ -52,6 +54,7 @@ public final class FluxGateLimiter {
         estimator = builder.estimator == null ? new EwmaTrafficEstimator() : builder.estimator;
         limitScaler = Objects.requireNonNull(builder.limitScaler);
         allocation = new QuotaAllocation(builder.quotaShare, builder.leasedQuota);
+        emptyOnStart = builder.emptyOnStart;
         builder.policies.forEach(this::registerPolicy);
     }
 
@@ -64,10 +67,12 @@ public final class FluxGateLimiter {
         RateLimitOutcome outcome;
         EwmaTrafficEstimator.AdaptiveState state;
         try {
-            state = estimator.recordLocalPermits(1L, nowNanos);
-            double share = allocation.share(nowNanos);
+            long effectiveNow = ledger.effectiveNow(nowNanos);
+            state = estimator.recordLocalPermits(1L, effectiveNow);
+            var grant = allocation.snapshot(effectiveNow);
+            double share = grant.share();
             double rate = limitScaler.scale(policy.limitPerSecond(), share);
-            ledger.advance(nowNanos, rate);
+            ledger.advance(effectiveNow, rate, grant.generation(), initialDebt(policy));
             PermitLedger.Prepared prepared = ledger.prepare(keyHash, rate, allocatedBurst(policy, share));
             if (prepared.retryNanos() == 0) {
                 ledger.commit(prepared);
@@ -120,12 +125,17 @@ public final class FluxGateLimiter {
         EwmaTrafficEstimator.AdaptiveState state;
         RateLimitOutcome outcome;
         try {
-            state = estimator.recordLocalPermits(1L, nowNanos);
+            long effectiveNow = nowNanos;
+            for (Batch batch : batches) {
+                effectiveNow = batch.ledger.effectiveNow(effectiveNow);
+            }
+            state = estimator.recordLocalPermits(1L, effectiveNow);
             long retry = 0L;
-            double share = allocation.share(nowNanos);
+            var grant = allocation.snapshot(effectiveNow);
+            double share = grant.share();
             for (Batch batch : batches) {
                 double rate = limitScaler.scale(batch.policy.limitPerSecond(), share);
-                batch.ledger.advance(nowNanos, rate);
+                batch.ledger.advance(effectiveNow, rate, grant.generation(), initialDebt(batch.policy));
                 for (var entry : batch.keys.entrySet()) {
                     var prepared = batch.ledger.prepare(entry.getKey(), rate, allocatedBurst(batch.policy, share));
                     entry.setValue(prepared);
@@ -155,14 +165,16 @@ public final class FluxGateLimiter {
     }
 
     private PolicyLedger ledgerFor(LimitPolicy policy) {
+        LimitPolicy registered = policies.get(policy.id());
+        if (registered != null && !sameBudget(registered, policy)) {
+            throw new IllegalArgumentException("cannot change active budget without a new limiter");
+        }
         PolicyLedger existing = ledgers.get(policy.id());
         if (existing != null) {
             return existing;
         }
         synchronized (policies) {
-            if (!policies.containsKey(policy.id())) {
-                registerPolicy(policy);
-            }
+            registerPolicy(policy);
             return ledgers.computeIfAbsent(policy.id(),
                     id -> new PolicyLedger(capacity, depth, width, observationWindow));
         }
@@ -199,8 +211,16 @@ public final class FluxGateLimiter {
             if (!policies.containsKey(policy.id()) && policies.size() >= maxPolicies) {
                 throw new IllegalArgumentException("maximum number of policies exceeded");
             }
-            policies.put(policy.id(), policy);
+            LimitPolicy existing = policies.putIfAbsent(policy.id(), policy);
+            if (existing != null && !sameBudget(existing, policy)) {
+                throw new IllegalArgumentException("conflicting policy budget: " + policy.id());
+            }
         }
+    }
+
+    private static boolean sameBudget(LimitPolicy left, LimitPolicy right) {
+        return left.limitPerSecond() == right.limitPerSecond()
+                && left.burstTokens() == right.burstTokens() && left.windowSeconds() == right.windowSeconds();
     }
 
     public Collection<LimitPolicy> policies() {
@@ -213,6 +233,10 @@ public final class FluxGateLimiter {
 
     public FluxGateStats stats() {
         return stats;
+    }
+
+    private double initialDebt(LimitPolicy policy) {
+        return emptyOnStart ? allocatedBurst(policy, allocation.ceiling()) : 0d;
     }
 
     private static double allocatedBurst(LimitPolicy policy, double share) {
@@ -295,8 +319,10 @@ public final class FluxGateLimiter {
     }
 
     public record RateLimitOutcome(boolean allowed, long retryAfterNanos) {
+        private static final RateLimitOutcome ALLOWED = new RateLimitOutcome(true, 0);
+
         public static RateLimitOutcome allow() {
-            return new RateLimitOutcome(true, 0);
+            return ALLOWED;
         }
 
         public static RateLimitOutcome blocked(long retryAfterNanos) {
@@ -321,6 +347,7 @@ public final class FluxGateLimiter {
         private LimitScaler limitScaler = new LimitScaler();
         private double quotaShare = 1d;
         private boolean leasedQuota;
+        private boolean emptyOnStart;
         private Collection<LimitPolicy> policies = PolicyCompiler.defaults().policies();
 
         public Builder withShardCapacity(int shardCapacity) {
@@ -385,6 +412,18 @@ public final class FluxGateLimiter {
         public Builder withLeasedQuotaShare(double ceiling) {
             this.quotaShare = ceiling;
             this.leasedQuota = true;
+            return this;
+        }
+
+        /** Applies a deployment-time plan; no runtime coordinator is involved. */
+        public Builder withStaticQuotaPlan(StaticQuotaPlan plan, String memberId) {
+            this.emptyOnStart = true;
+            return withQuotaShare(Objects.requireNonNull(plan).shareFor(memberId));
+        }
+
+        /** Start every budget empty, including lazy cold keys, to bound restart bursts. */
+        public Builder withEmptyStart(boolean empty) {
+            this.emptyOnStart = empty;
             return this;
         }
 

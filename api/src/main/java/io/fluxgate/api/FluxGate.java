@@ -1,6 +1,7 @@
 package io.fluxgate.api;
 
 import io.fluxgate.core.FluxGateLimiter;
+import io.fluxgate.core.adaptive.StaticQuotaPlan;
 import io.fluxgate.core.policy.CompiledPolicySet;
 import io.fluxgate.core.policy.LimitPolicy;
 import io.fluxgate.core.policy.PolicyCompiler;
@@ -39,7 +40,9 @@ public final class FluxGate {
                 .withPolicySet(compiled)
                 .withShardCapacity(builder.shardCapacity)
                 .withSketch(builder.sketchDepth, builder.sketchWidth)
-                .withRotationPeriod(builder.rotationPeriod);
+                .withRotationPeriod(builder.rotationPeriod)
+                .withEmptyStart(builder.emptyOnStart)
+                .withMaxPolicies(builder.maxPolicies);
         if (builder.leasedQuota) {
             engineBuilder.withLeasedQuotaShare(builder.quotaShare);
         } else {
@@ -118,6 +121,8 @@ public final class FluxGate {
         private Duration rotationPeriod = Duration.ofSeconds(1);
         private double quotaShare = 1d;
         private boolean leasedQuota;
+        private boolean emptyOnStart;
+        private int maxPolicies = 32;
 
         public Builder withPolicies(Collection<LimitPolicy> policies) {
             this.policyPath = null;
@@ -180,6 +185,21 @@ public final class FluxGate {
         public Builder withLeasedQuotaShare(double ceiling) {
             this.quotaShare = ceiling;
             this.leasedQuota = true;
+            return this;
+        }
+
+        public Builder withStaticQuotaPlan(StaticQuotaPlan plan, String memberId) {
+            this.emptyOnStart = true;
+            return withQuotaShare(Objects.requireNonNull(plan).shareFor(memberId));
+        }
+
+        public Builder withEmptyStart(boolean empty) {
+            this.emptyOnStart = empty;
+            return this;
+        }
+
+        public Builder withMaxPolicies(int count) {
+            this.maxPolicies = count;
             return this;
         }
 

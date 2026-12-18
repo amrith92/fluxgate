@@ -29,4 +29,4 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
 
       - name: Run build
-        run: ./gradlew build :benchmarks:jmhClasses --stacktrace
+        run: ./gradlew build :benchmarks:jmhClasses --continue --stacktrace
