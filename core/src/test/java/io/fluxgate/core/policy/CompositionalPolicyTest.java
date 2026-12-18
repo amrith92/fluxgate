@@ -10,6 +10,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -33,6 +34,12 @@ class CompositionalPolicyTest {
         var ctx = new PolicyContext("192.0.2.1", "/reset/123", Map.of("account", "A"),
                 Map.of(), "IN", List.of("a", "b", "c"));
         var keys = set.bindings(ctx, "secret").get(0).keys();
+        var hasher = new KeyHasher("secret");
+        assertEquals(set.bindings(ctx, "secret"), set.bindingsWithHasher(ctx, hasher));
+        assertTrue(java.util.stream.IntStream.range(0, 100).parallel().allMatch(i ->
+                set.bindingsWithHasher(ctx, hasher).equals(set.bindings(ctx, "secret"))));
+        assertThrows(IllegalArgumentException.class, () -> new KeyHasher(""));
+        assertThrows(IllegalArgumentException.class, () -> new KeyHasher(null));
         assertEquals(6, keys.size());
         assertTrue(keys.contains(KeyBuilder.of().policy("shared").buildHash("secret")));
         assertTrue(keys.contains(KeyBuilder.of().policy("shared").ip("192.0.2.1").buildHash("secret")));
@@ -84,6 +91,12 @@ class CompositionalPolicyTest {
 
     @Test
     void ipv6AndInteriorRouteWildcard() {
+        assertEquals("0.0.0.0", PatriciaTrie.canonical("0.0.0.0"));
+        assertEquals("255.255.255.255", PatriciaTrie.canonical("255.255.255.255"));
+        for (String invalid : List.of("01.2.3.4", "1.2.3", "1.2.3.4.", "1.2.3.4.5",
+                "1.2.3.256", "1.2.3.-1", "1..3.4", "2001:db8::g", "2001:db8::1%eth0")) {
+            assertNull(PatriciaTrie.canonical(invalid));
+        }
         PatriciaTrie trie = new PatriciaTrie();
         trie.insert("2001:db8::/32");
         trie.freeze();
