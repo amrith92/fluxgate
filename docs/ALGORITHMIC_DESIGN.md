@@ -67,8 +67,9 @@ out-of-range assignments and TTLs above five minutes. Lease age is measured loca
 after verified receipt. The library has no cross-region gossip consensus, transport,
 persistent lease epoch or identity authority. The operator must prevent replay across
 restarts and overlapping assignments when moving ceilings between JVMs. With static membership, `StaticQuotaPlan.weighted` conservatively normalizes
-integer weights and defaults to empty-start admission. On first touch every stripe
-starts with debt equal to its full allocated burst and refills from then onward.
+integer weights and defaults to empty-start admission. All stripes start logically
+empty at the first observed request. A lazily initialized stripe earns only the
+refill elapsed under the continuously owned static allocation.
 This avoids reissuing burst on a crash/restart without any persistent store or
 control plane, provided the member is unique and its ceiling and policy remain
 unchanged. It sacrifices initial availability. A warm restart that preserves

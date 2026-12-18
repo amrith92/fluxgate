@@ -44,6 +44,10 @@ final class PermitLedger {
         this.observations = new CountMinLogSketch(depth, width, observationWindow);
     }
 
+    boolean initialized() {
+        return initialized;
+    }
+
     long effectiveNow(long now) {
         return initialized && now - lastNanos < 0 ? lastNanos : now;
     }

@@ -27,6 +27,7 @@ public final class AdmissionInvariantHarness {
     public static void main(String[] args) throws Exception {
         burstAndFractionalRate();
         fractionalClockBoundary();
+        rebasePreservesDebt();
         promotionAndEviction();
         collisionsAreConservative();
         atomicBindings();
@@ -41,7 +42,7 @@ public final class AdmissionInvariantHarness {
         monotonicClock();
         telemetryIsolation();
         keyCanonicalization();
-        System.out.println("PASS: 16 admission invariant scenarios");
+        System.out.println("PASS: 17 admission invariant scenarios");
     }
 
     private static FluxGateLimiter limiter(int capacity, int width) {
@@ -107,6 +108,21 @@ public final class AdmissionInvariantHarness {
             now += SECOND + 12_345L + i;
             check(limiter.check(1, policy, now).allowed(), "fully refilled bucket must admit");
         }
+    }
+
+    private static void rebasePreservesDebt() {
+        var limiter = limiter(4, 4096);
+        var policy = new LimitPolicy("rebase", 1_000_000_000, 2, 60);
+        check(limiter.check(1, policy, 0).allowed(), "initial rebase test permit");
+        int admitted = 0;
+        for (int i = 0; i < 20; i++) {
+            admitted += limiter.check(1, policy, SECOND - 1).allowed() ? 1 : 0;
+        }
+        check(admitted == 2, "hot key charged just before rebase");
+        check(limiter.check(1, policy, SECOND).allowed(), "one permit earned across rebase");
+        check(!limiter.check(1, policy, SECOND).allowed(), "rebase must not reset consumed burst");
+        check(limiter.check(1, policy, SECOND + 1).allowed(), "refill continues after rebase");
+        check(!limiter.check(1, policy, SECOND + 1).allowed(), "rebased debt matches one-token refill");
     }
 
     private static void promotionAndEviction() {
@@ -254,6 +270,18 @@ public final class AdmissionInvariantHarness {
             check(gate.check(1, policy, 200_000_000L).allowed(), "one permit refills");
             check(!gate.check(1, policy, 200_000_000L).allowed(), "no excess refill");
         }
+        var lazy = FluxGateLimiter.builder().withStaticQuotaPlan(plan, "kr-1")
+                .withShardCapacity(128).withSketch(4, 4096).build();
+        check(!lazy.check(1, policy, 0).allowed(), "cold epoch starts empty");
+        var secondPolicy = new LimitPolicy("lazy-policy", 10, 10, 60);
+        check(!lazy.check(30, secondPolicy, 199_999_999L).allowed(), "lazy policy cannot pre-refill");
+        check(lazy.check(31, secondPolicy, SECOND).allowed(), "lazy stripe receives elapsed static refill");
+        var newPolicy = new LimitPolicy("third-policy", 10, 10, 60);
+        int permits = 0;
+        for (int i = 0; i < 10; i++) {
+            permits += lazy.check(77, newPolicy, SECOND).allowed() ? 1 : 0;
+        }
+        check(permits == 5, "late first touch may receive only earned static burst");
         try {
             plan.shareFor("unknown");
             throw new AssertionError("unknown plan member");
