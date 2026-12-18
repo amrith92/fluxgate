@@ -3,6 +3,7 @@ package io.fluxgate.core.adaptive;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class LimitScalerTest {
 
@@ -20,9 +21,8 @@ class LimitScalerTest {
     void scaleFallsBackWhenShareNonPositive() {
         LimitScaler scaler = new LimitScaler();
 
-        double limit = scaler.scale(100d, -1d);
-
-        assertThat(limit).isEqualTo(100d);
+        assertThrows(IllegalArgumentException.class, () -> scaler.scale(100d, -1d));
+        assertThat(scaler.scale(0.5d, 0.5d)).isEqualTo(0.25d);
     }
 
     @Test

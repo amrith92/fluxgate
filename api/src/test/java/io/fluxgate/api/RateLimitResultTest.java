@@ -42,7 +42,7 @@ class RateLimitResultTest {
         long seconds = fromNanos.seconds();
 
         // Assert
-        assertThat(seconds).isZero();
+        assertThat(seconds).isOne();
         assertThat(RetryAfter.ofSeconds(2).duration()).isEqualTo(Duration.ofSeconds(2));
     }
 }

@@ -10,5 +10,6 @@ public enum KeyDimensionType {
     ATTRIBUTE,
     HEADER,
     GEO,
-    ROUTE_GROUP
+    ROUTE_GROUP,
+    MISSING
 }

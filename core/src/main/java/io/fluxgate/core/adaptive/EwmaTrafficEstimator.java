@@ -2,136 +2,95 @@ package io.fluxgate.core.adaptive;
 
 import java.time.Duration;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.atomic.DoubleAdder;
-import java.util.function.UnaryOperator;
 
-/**
- * Maintains an exponentially weighted moving average of local QPS and a cluster-wide
- * estimate built from optional gossip samples. The estimator is lock-free and safe for
- * concurrent use by the limiter hot-path.
- */
+/** Local offered-demand EWMA with optional, expiring cluster hints. */
 public final class EwmaTrafficEstimator {
 
     private static final double ALPHA = 0.2d;
     private static final double MIN_QPS = 1d;
     private static final long SAMPLE_INTERVAL_NANOS = Duration.ofSeconds(1).toNanos();
+    private static final long HINT_TTL_NANOS = Duration.ofSeconds(10).toNanos();
 
-    private final DoubleAdder pendingPermits = new DoubleAdder();
-    private final AtomicLong lastSampleNanos = new AtomicLong();
-    private final AtomicReference<AdaptiveState> state =
-            new AtomicReference<>(new AdaptiveState(MIN_QPS, MIN_QPS, 0L));
+    private long pendingPermits;
+    private long lastSampleNanos;
+    private long hintNanos;
+    private boolean initialized;
+    private boolean hasHint;
+    private double clusterHint = MIN_QPS;
+    private AdaptiveState state = new AdaptiveState(MIN_QPS, MIN_QPS, 0L);
 
-    /**
-     * Returns the current adaptive state after flushing any pending local samples for the
-     * provided timestamp.
-     */
-    public AdaptiveState observe(long nowNanos) {
+    public synchronized AdaptiveState observe(long nowNanos) {
         flushSamples(nowNanos);
-        return state.get();
+        return state;
     }
 
-    /**
-     * Records locally processed permits. Samples are accumulated and then folded into the
-     * EWMA once the sampling window elapses. The updated adaptive state is returned for
-     * observability purposes.
-     */
-    public AdaptiveState recordLocalPermits(long permits, long nowNanos) {
-        if (permits > 0) {
-            pendingPermits.add(permits);
+    /** Records offered requests, including denied requests; one sample per request. */
+    public synchronized AdaptiveState recordLocalPermits(long permits, long nowNanos) {
+        if (permits < 0) {
+            throw new IllegalArgumentException("permits must be nonnegative");
         }
         flushSamples(nowNanos);
-        return state.get();
+        pendingPermits = permits > Long.MAX_VALUE - pendingPermits
+                ? Long.MAX_VALUE : pendingPermits + permits;
+        return state;
     }
 
-    /**
-     * Ingests a gossip supplied cluster-wide QPS estimate. This method is non-blocking and
-     * optional – callers that do not participate in gossip can simply avoid invoking it.
-     */
-    public AdaptiveState ingestClusterEstimate(double clusterQps, long nowNanos) {
-        double sanitized = Math.max(MIN_QPS, clusterQps);
-        updateState(current -> {
-            double smoothed = smooth(current.clusterQps(), sanitized);
-            double cluster = Math.max(smoothed, current.localQps());
-            return new AdaptiveState(current.localQps(), cluster, nowNanos);
-        });
-        return state.get();
+    public synchronized AdaptiveState ingestClusterEstimate(double clusterQps, long nowNanos) {
+        if (!Double.isFinite(clusterQps) || clusterQps <= 0d) {
+            throw new IllegalArgumentException("cluster QPS must be finite and positive");
+        }
+        flushSamples(nowNanos);
+        if (!hasHint || nowNanos - hintNanos >= 0L) {
+            clusterHint = hasHint ? smooth(clusterHint, clusterQps) : clusterQps;
+            hasHint = true;
+            hintNanos = nowNanos;
+            publish(state.localQps(), nowNanos);
+        }
+        return state;
     }
 
     private void flushSamples(long nowNanos) {
-        long last = lastSampleNanos.get();
-        long elapsed = nowNanos - last;
-        if (elapsed < SAMPLE_INTERVAL_NANOS) {
+        if (!initialized) {
+            initialized = true;
+            lastSampleNanos = nowNanos;
+            publish(MIN_QPS, nowNanos);
             return;
         }
-        if (!lastSampleNanos.compareAndSet(last, nowNanos)) {
-            return;
+        long elapsed = nowNanos - lastSampleNanos;
+        if (elapsed >= SAMPLE_INTERVAL_NANOS) {
+            double sample = pendingPermits / (elapsed / 1_000_000_000d);
+            pendingPermits = 0;
+            lastSampleNanos = nowNanos;
+            publish(smooth(state.localQps(), sample), nowNanos);
+        } else if (hasHint && nowNanos - hintNanos >= HINT_TTL_NANOS) {
+            publish(state.localQps(), nowNanos);
         }
-
-        double intervalSeconds = elapsed <= 0 ? 1d : elapsed / 1_000_000_000d;
-        double permits = pendingPermits.sumThenReset();
-        double sampledQps = permits / intervalSeconds;
-        if (Double.isNaN(sampledQps) || Double.isInfinite(sampledQps)) {
-            sampledQps = MIN_QPS;
-        }
-        double sanitized = Math.max(MIN_QPS, sampledQps);
-        updateState(current -> {
-            double local = smooth(current.localQps(), sanitized);
-            double cluster = Math.max(local, current.clusterQps());
-            return new AdaptiveState(local, cluster, nowNanos);
-        });
     }
 
-    private void updateState(UnaryOperator<AdaptiveState> transformer) {
-        AdaptiveState current;
-        AdaptiveState updated;
-        do {
-            current = state.get();
-            updated = transformer.apply(current);
-        } while (!state.compareAndSet(current, updated));
+    private void publish(double local, long now) {
+        if (hasHint && now - hintNanos >= HINT_TTL_NANOS) {
+            hasHint = false;
+        }
+        double cluster = hasHint ? Math.max(local, clusterHint) : local;
+        state = new AdaptiveState(local, cluster, now);
     }
 
     private double smooth(double previous, double sample) {
-        double prev = Math.max(MIN_QPS, previous);
-        double next = ALPHA * Math.max(MIN_QPS, sample) + (1 - ALPHA) * prev;
-        if (Double.isNaN(next) || Double.isInfinite(next)) {
-            return MIN_QPS;
-        }
-        return next;
+        return ALPHA * Math.max(MIN_QPS, sample) + (1 - ALPHA) * previous;
     }
 
-    /**
-     * Backwards compatible accessor used by callers that only require the share factor.
-     */
-    public double instanceShare() {
-        return state.get().share();
+    public synchronized double instanceShare() {
+        return state.share();
     }
 
-    /**
-     * Immutable snapshot of the adaptive state. The share represents the fraction of the
-     * global limit this instance should enforce.
-     */
     public record AdaptiveState(double localQps, double clusterQps, long updatedAtNanos) {
 
         public double share() {
-            double denominator = Math.max(MIN_QPS, clusterQps);
-            double ratio = localQps / denominator;
-            if (Double.isNaN(ratio) || Double.isInfinite(ratio)) {
-                return 1d;
-            }
-            if (ratio <= 0d) {
-                return MIN_QPS / denominator;
-            }
-            return Math.min(1d, ratio);
+            return Math.min(1d, Math.max(0d, localQps / Math.max(MIN_QPS, clusterQps)));
         }
 
         public Map<String, Double> debugView() {
-            return Map.of(
-                    "localQps", localQps,
-                    "clusterQps", clusterQps,
-                    "share", share()
-            );
+            return Map.of("localQps", localQps, "clusterQps", clusterQps, "share", share());
         }
     }
 }

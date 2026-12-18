@@ -1,31 +1,28 @@
 package io.fluxgate.core.tierB;
 
 import java.time.Duration;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.Objects;
 
-/**
- * Maintains sketch rotation over time windows.
- */
+/** Legacy explicit observation-window rotation; not used for admission debt. */
 public final class SliceRotator {
 
     private final CountMinLogSketch sketch;
     private final long rotationPeriodNanos;
-    private final AtomicLong nextRotation = new AtomicLong();
+    private long nextRotation;
 
     public SliceRotator(CountMinLogSketch sketch, Duration rotationPeriod) {
-        this.sketch = sketch;
+        this.sketch = Objects.requireNonNull(sketch);
         this.rotationPeriodNanos = rotationPeriod.toNanos();
-        this.nextRotation.set(this.rotationPeriodNanos);
+        if (rotationPeriodNanos <= 0) {
+            throw new IllegalArgumentException("positive rotation period required");
+        }
+        nextRotation = rotationPeriodNanos;
     }
 
-    public void rotateIfNeeded(long nowNanos) {
-        long threshold = nextRotation.get();
-        if (nowNanos < threshold) {
-            return;
-        }
-        long next = nowNanos + rotationPeriodNanos;
-        if (nextRotation.compareAndSet(threshold, next)) {
+    public synchronized void rotateIfNeeded(long nowNanos) {
+        if (nowNanos - nextRotation >= 0) {
             sketch.reset();
+            nextRotation = nowNanos + rotationPeriodNanos;
         }
     }
 }

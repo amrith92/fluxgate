@@ -14,12 +14,17 @@ public final class CountMinLogSketch {
     private final long[][] counters;
     private final long[][] epochs;
     private final long[] seeds;
-    private final Duration sliceWindow;
+    private final long sliceNanos;
+    private long currentEpoch;
+    private boolean initialized;
 
     public CountMinLogSketch(int depth, int width, Duration sliceWindow) {
+        if (depth <= 0 || width <= 0 || sliceWindow.toNanos() <= 0) {
+            throw new IllegalArgumentException("positive sketch dimensions and window required");
+        }
         this.depth = depth;
         this.width = width;
-        this.sliceWindow = sliceWindow;
+        this.sliceNanos = sliceWindow.toNanos();
         this.counters = new long[depth][width];
         this.epochs = new long[depth][width];
         this.seeds = new long[depth];
@@ -29,29 +34,47 @@ public final class CountMinLogSketch {
         }
     }
 
-    public void increment(long key, long nowNanos) {
+    public synchronized void increment(long key, long nowNanos) {
+        advance(nowNanos);
         for (int i = 0; i < depth; i++) {
             int index = indexFor(key, i);
             long epoch = epochs[i][index];
-            long window = nowNanos / sliceWindow.toNanos();
+            long window = currentEpoch;
             if (epoch != window) {
                 counters[i][index] = 0;
                 epochs[i][index] = window;
             }
-            counters[i][index] = Math.min(Long.MAX_VALUE, counters[i][index] + 1);
+            if (counters[i][index] != Long.MAX_VALUE) {
+                counters[i][index]++;
+            }
         }
     }
 
-    public long estimate(long key) {
+    public synchronized long estimate(long key) {
         long min = Long.MAX_VALUE;
         for (int i = 0; i < depth; i++) {
             int index = indexFor(key, i);
-            min = Math.min(min, counters[i][index]);
+            min = Math.min(min, epochs[i][index] == currentEpoch ? counters[i][index] : 0L);
         }
-        return min == Long.MAX_VALUE ? 0 : min;
+        return min;
     }
 
-    public void reset() {
+    public synchronized long estimate(long key, long nowNanos) {
+        advance(nowNanos);
+        return estimate(key);
+    }
+
+    private void advance(long nowNanos) {
+        long epoch = Math.floorDiv(nowNanos, sliceNanos);
+        if (!initialized || epoch > currentEpoch) {
+            initialized = true;
+            currentEpoch = epoch;
+        }
+    }
+
+    public synchronized void reset() {
+        initialized = false;
+        currentEpoch = 0L;
         for (int i = 0; i < depth; i++) {
             Arrays.fill(counters[i], 0);
             Arrays.fill(epochs[i], 0);

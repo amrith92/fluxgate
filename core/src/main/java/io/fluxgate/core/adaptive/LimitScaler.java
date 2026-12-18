@@ -6,26 +6,14 @@ public final class LimitScaler {
 
     public double scale(double globalLimit, EwmaTrafficEstimator.AdaptiveState state) {
         Objects.requireNonNull(state, "state");
-        if (globalLimit <= 0d) {
-            return 0d;
-        }
-        double share = state.share();
-        if (share <= 0d) {
-            return Math.max(1d, globalLimit);
-        }
-        return Math.max(1d, globalLimit * share);
+        return scale(globalLimit, state.share());
     }
 
-    /**
-     * Legacy helper for callers that still rely on the scalar share factor.
-     */
     public double scale(double globalLimit, double instanceShare) {
-        if (globalLimit <= 0d) {
-            return 0d;
+        if (!Double.isFinite(globalLimit) || globalLimit < 0d
+                || !Double.isFinite(instanceShare) || instanceShare < 0d || instanceShare > 1d) {
+            throw new IllegalArgumentException("invalid rate or share");
         }
-        if (instanceShare <= 0d) {
-            return Math.max(1d, globalLimit);
-        }
-        return Math.max(1d, globalLimit * instanceShare);
+        return globalLimit * instanceShare;
     }
 }

@@ -1,64 +1,65 @@
 package io.fluxgate.core.policy;
 
-import java.util.HashMap;
-import java.util.Map;
+import java.util.ArrayList;
+import java.util.List;
 
-/**
- * Path matcher with segment level trie supporting '*' (single segment) and '**' (multi-segment)
- * wildcards. The trie is optimized for read-heavy workloads and does not allocate during
- * matching which keeps GC overhead minimal.
- */
+/** Segment-level wildcard matcher. '*' consumes one segment; '**' consumes zero or more. */
 final class RouteTrie {
 
-    private final Node root = new Node();
+    private static final int MAX_SEGMENTS = 256;
+    private final List<String[]> patterns = new ArrayList<>();
 
     void insert(String pattern) {
-        String normalized = normalize(pattern);
-        String[] segments = normalized.isEmpty() ? new String[0] : normalized.split("/");
-        var node = root;
-        for (String segment : segments) {
-            if (segment.equals("**")) {
-                node.multiWildcard = true;
-                node = node.ensureTerminal();
-                return;
-            }
-            if (segment.equals("*")) {
-                node = node.ensureSingleWildcard();
-                continue;
-            }
-            node = node.ensureChild(segment);
+        String[] segments = segments(pattern);
+        if (segments.length > MAX_SEGMENTS) {
+            throw new IllegalArgumentException("route pattern too long");
         }
-        node.matchHere = true;
+        patterns.add(segments);
     }
 
     boolean matches(String route) {
-        String normalized = normalize(route);
-        String[] segments = normalized.isEmpty() ? new String[0] : normalized.split("/");
-        return matches(root, segments, 0);
-    }
-
-    private boolean matches(Node node, String[] segments, int index) {
-        if (index == segments.length) {
-            return node.matchHere || node.multiWildcard;
+        if (route == null) {
+            return false;
         }
-        if (node.multiWildcard && (node.matchHere || matches(node, segments, index + 1))) {
-            return true;
+        String[] path = segments(route);
+        if (path.length > MAX_SEGMENTS) {
+            throw new IllegalArgumentException("route has too many segments");
         }
-        String segment = segments[index];
-        Node exact = node.children.get(segment);
-        if (exact != null && matches(exact, segments, index + 1)) {
-            return true;
-        }
-        if (node.singleWildcard != null && matches(node.singleWildcard, segments, index + 1)) {
-            return true;
-        }
-        if (node.multiWildcard) {
-            return matches(node, segments, index + 1);
+        for (String[] pattern : patterns) {
+            if (matches(pattern, path)) {
+                return true;
+            }
         }
         return false;
     }
 
-    private static String normalize(String route) {
+    private static boolean matches(String[] pattern, String[] path) {
+        // Greedy segment glob matching with backtracking only to the latest '**'.
+        int p = 0;
+        int s = 0;
+        int star = -1;
+        int consumed = -1;
+        while (s < path.length) {
+            if (p < pattern.length && pattern[p].equals("**")) {
+                star = p++;
+                consumed = s;
+            } else if (p < pattern.length && (pattern[p].equals("*") || pattern[p].equals(path[s]))) {
+                p++;
+                s++;
+            } else if (star >= 0) {
+                p = star + 1;
+                s = ++consumed;
+            } else {
+                return false;
+            }
+        }
+        while (p < pattern.length && pattern[p].equals("**")) {
+            p++;
+        }
+        return p == pattern.length;
+    }
+
+    static String normalize(String route) {
         if (route == null || route.isEmpty() || route.equals("/")) {
             return "";
         }
@@ -66,26 +67,8 @@ final class RouteTrie {
         return normalized.endsWith("/") ? normalized.substring(0, normalized.length() - 1) : normalized;
     }
 
-    private static final class Node {
-        private final Map<String, Node> children = new HashMap<>();
-        private Node singleWildcard;
-        private boolean multiWildcard;
-        private boolean matchHere;
-
-        Node ensureChild(String segment) {
-            return children.computeIfAbsent(segment, ignored -> new Node());
-        }
-
-        Node ensureSingleWildcard() {
-            if (singleWildcard == null) {
-                singleWildcard = new Node();
-            }
-            return singleWildcard;
-        }
-
-        Node ensureTerminal() {
-            matchHere = true;
-            return this;
-        }
+    private static String[] segments(String route) {
+        String normalized = normalize(route);
+        return normalized.isEmpty() ? new String[0] : normalized.split("/", -1);
     }
 }

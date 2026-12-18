@@ -1,0 +1,103 @@
+package io.fluxgate.core.policy;
+
+import io.fluxgate.core.FluxGateLimiter;
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class CompositionalPolicyTest {
+
+    @Test
+    void independentScopesDoNotCreateCartesianKeys() {
+        CompiledPolicySet set = compile("""
+                policies:
+                  - id: shared
+                    limitPerSecond: 1
+                    burst: 1
+                    match:
+                      all:
+                        - route: /reset/**
+                        - any:
+                            - routeGroups: [a, b, c]
+                            - geo: IN
+                    keyBy: [policy, ip, 'attribute:account', routeGroup]
+                """);
+        var ctx = new PolicyContext("192.0.2.1", "/reset/123", Map.of("account", "A"),
+                Map.of(), "IN", List.of("a", "b", "c"));
+        var keys = set.bindings(ctx, "secret").get(0).keys();
+        assertEquals(6, keys.size());
+        assertTrue(keys.contains(KeyBuilder.of().policy("shared").buildHash("secret")));
+        assertTrue(keys.contains(KeyBuilder.of().policy("shared").ip("192.0.2.1").buildHash("secret")));
+        assertTrue(keys.contains(KeyBuilder.of().policy("shared").attribute("account", "A").buildHash("secret")));
+    }
+
+    @Test
+    void rotatingIdentitiesCannotBypassRouteBudgetAndDeniedRequestsDoNotChargeOtherQuotas() {
+        CompiledPolicySet set = compile("""
+                policies:
+                  - id: route
+                    limitPerSecond: 1
+                    burst: 1
+                    match: {route: '/reset/**'}
+                    keyBy: [policy]
+                  - id: account
+                    limitPerSecond: 1
+                    burst: 1
+                    match: {route: '/reset/**'}
+                    keyBy: ['attribute:account']
+                """);
+        var limiter = FluxGateLimiter.builder().withPolicySet(set).withSketch(4, 4096).build();
+        var first = new PolicyContext("192.0.2.1", "/reset/a", Map.of("account", "a"));
+        var second = new PolicyContext("192.0.2.2", "/reset/b", Map.of("account", "b"));
+        assertTrue(limiter.checkBindings(set.bindings(first, "secret"), 0).allowed());
+        assertFalse(limiter.checkBindings(set.bindings(second, "secret"), 0).allowed());
+        assertTrue(limiter.checkBindings(set.bindings(second, "secret"), 1_000_000_000L).allowed());
+    }
+
+    @Test
+    void malformedConfigFailsClosedAndHeadersAreCaseInsensitive() {
+        assertThrows(IllegalArgumentException.class, () -> compile("wrong: []"));
+        assertThrows(IllegalArgumentException.class, () -> compile("policies: [7]"));
+        assertThrows(IllegalArgumentException.class,
+                () -> compile("policies: [{id: x}, {id: x}]"));
+        assertThrows(IllegalArgumentException.class,
+                () -> compile("policies: [{id: x, limitPerSecond: .nan}]"));
+        assertThrows(IllegalArgumentException.class,
+                () -> compile("policies: [{id: x, limitPerSecon: 1}]"));
+        var headers = compile("""
+                policies:
+                  - id: header
+                    match: {header: {name: X-Account, equals: alpha}}
+                    keyBy: ['header:x-account']
+                """);
+        var context = new PolicyContext("192.0.2.1", "/", Map.of(), Map.of("X-ACCOUNT", "alpha"));
+        assertEquals(1, headers.bindings(context, "secret").size());
+    }
+
+    @Test
+    void ipv6AndInteriorRouteWildcard() {
+        PatriciaTrie trie = new PatriciaTrie();
+        trie.insert("2001:db8::/32");
+        trie.freeze();
+        assertTrue(trie.matches("2001:db8:1::5"));
+        assertFalse(trie.matches("example.com"));
+        assertFalse(trie.matches("2001:db9::5"));
+        RouteTrie routes = new RouteTrie();
+        routes.insert("/a/**/b");
+        assertTrue(routes.matches("/a/b"));
+        assertTrue(routes.matches("/a/x/y/b"));
+        assertFalse(routes.matches("/a/x"));
+    }
+
+    private static CompiledPolicySet compile(String yaml) {
+        return PolicyCompiler.fromYaml(new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)));
+    }
+}

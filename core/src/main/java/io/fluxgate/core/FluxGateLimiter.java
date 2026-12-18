@@ -2,76 +2,209 @@ package io.fluxgate.core;
 
 import io.fluxgate.core.adaptive.EwmaTrafficEstimator;
 import io.fluxgate.core.adaptive.LimitScaler;
+import io.fluxgate.core.adaptive.QuotaAllocation;
 import io.fluxgate.core.observability.FluxGateMetrics;
 import io.fluxgate.core.observability.FluxGateStats;
 import io.fluxgate.core.policy.CompiledPolicySet;
 import io.fluxgate.core.policy.LimitPolicy;
 import io.fluxgate.core.policy.PolicyCompiler;
-import io.fluxgate.core.tierA.GcraLimiter;
-import io.fluxgate.core.tierA.HybridHotKeyCache;
-import io.fluxgate.core.tierB.CountMinLogSketch;
-import io.fluxgate.core.tierB.HeavyKeeper;
-import io.fluxgate.core.tierB.SliceRotator;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * FluxGateLimiter orchestrates Tier A and Tier B flow control. It is intentionally
- * lightweight and exposes a minimal surface that the API module can wrap with richer
- * ergonomics.
+ * Local rate limiter. Admission is atomic across all bindings of a request.
+ * Policy-local locks protect the exact cache and conservative debt sketch.
  */
 public final class FluxGateLimiter {
-
-    private final HybridHotKeyCache<Long, GcraLimiter> hotCache;
-    private final CountMinLogSketch sketch;
-    private final HeavyKeeper heavyKeeper;
+    private final int maxPolicies;
+    private final Map<String, LimitPolicy> policies = new ConcurrentHashMap<>();
+    private final Map<String, PolicyLedger> ledgers = new ConcurrentHashMap<>();
     private final FluxGateMetrics metrics;
     private final FluxGateStats stats;
     private final EwmaTrafficEstimator estimator;
     private final LimitScaler limitScaler;
-    private final Map<String, LimitPolicy> policies;
-    private final SliceRotator rotator;
-    private final long rotationPeriodNanos;
+    private final QuotaAllocation allocation;
+    private final int capacity;
+    private final int depth;
+    private final int width;
+    private final Duration observationWindow;
 
     public FluxGateLimiter(Builder builder) {
-        this.hotCache = new HybridHotKeyCache<>(builder.shardCapacity);
-        this.sketch = new CountMinLogSketch(builder.sketchDepth, builder.sketchWidth, builder.sliceWindow);
-        this.heavyKeeper = new HeavyKeeper(builder.heavyKeeperCapacity, builder.heavyKeeperDecay);
-        this.metrics = builder.metrics;
-        this.stats = builder.stats;
-        this.estimator = builder.estimator;
-        this.limitScaler = builder.limitScaler;
-        this.policies = new ConcurrentHashMap<>();
-        builder.policies.forEach(policy -> policies.put(policy.id(), policy));
-        this.rotator = new SliceRotator(sketch, builder.rotationPeriod);
-        this.rotationPeriodNanos = builder.rotationPeriod.toNanos();
+        maxPolicies = builder.maxPolicies;
+        capacity = builder.shardCapacity;
+        depth = builder.sketchDepth;
+        width = builder.sketchWidth;
+        observationWindow = builder.sliceWindow == null ? builder.rotationPeriod : builder.sliceWindow;
+        if (maxPolicies <= 0 || capacity <= 0 || depth <= 0 || width <= 0
+                || observationWindow.toNanos() <= 0 || builder.rotationPeriod.toNanos() <= 0) {
+            throw new IllegalArgumentException("capacity, sketch dimensions and windows must be positive");
+        }
+        metrics = Objects.requireNonNull(builder.metrics);
+        stats = builder.stats == null ? new FluxGateStats() : builder.stats;
+        estimator = builder.estimator == null ? new EwmaTrafficEstimator() : builder.estimator;
+        limitScaler = Objects.requireNonNull(builder.limitScaler);
+        allocation = new QuotaAllocation(builder.quotaShare, builder.leasedQuota);
+        builder.policies.forEach(this::registerPolicy);
     }
 
     public RateLimitOutcome check(long keyHash, LimitPolicy policy, long nowNanos) {
         if (policy == null) {
             return RateLimitOutcome.allow();
         }
+        PermitLedger ledger = ledgerFor(policy).forKey(keyHash);
+        ledger.lock.lock();
+        RateLimitOutcome outcome;
+        EwmaTrafficEstimator.AdaptiveState state;
+        try {
+            state = estimator.recordLocalPermits(1L, nowNanos);
+            double share = allocation.share(nowNanos);
+            double rate = limitScaler.scale(policy.limitPerSecond(), share);
+            ledger.advance(nowNanos, rate);
+            PermitLedger.Prepared prepared = ledger.prepare(keyHash, rate, allocatedBurst(policy, share));
+            if (prepared.retryNanos() == 0) {
+                ledger.commit(prepared);
+                outcome = RateLimitOutcome.allow();
+            } else {
+                outcome = RateLimitOutcome.blocked(prepared.retryNanos());
+            }
+        } finally {
+            ledger.lock.unlock();
+        }
+        record(outcome, state);
+        return outcome;
+    }
 
-        rotator.rotateIfNeeded(nowNanos);
-        EwmaTrafficEstimator.AdaptiveState adaptiveState = estimator.observe(nowNanos);
-        double scaledLimit = limitScaler.scale(policy.limitPerSecond(), adaptiveState);
-        GcraLimiter existingLimiter = hotCache.getIfPresent(keyHash);
-        if (existingLimiter != null) {
-            return handleTierA(keyHash, nowNanos, adaptiveState, existingLimiter);
+    /**
+     * All matched quota dimensions must allow; rejected requests consume no permits.
+     * Locks are acquired in policy ID order and callbacks run outside the locks.
+     */
+    public RateLimitOutcome checkBindings(List<CompiledPolicySet.PolicyBinding> bindings, long nowNanos) {
+        if (bindings.isEmpty()) {
+            return RateLimitOutcome.allow();
+        }
+        if (bindings.size() == 1 && bindings.get(0).keys().size() == 1) {
+            var binding = bindings.get(0);
+            return check(binding.keys().get(0), binding.policy(), nowNanos);
+        }
+        Map<BatchKey, Batch> byShard = new LinkedHashMap<>();
+        Map<String, LimitPolicy> seenPolicies = new LinkedHashMap<>();
+        for (var binding : bindings) {
+            LimitPolicy previous = seenPolicies.putIfAbsent(binding.policy().id(), binding.policy());
+            if (previous != null && !previous.equals(binding.policy())) {
+                throw new IllegalArgumentException("conflicting policies in request");
+            }
+            PolicyLedger policyLedger = ledgerFor(binding.policy());
+            for (long key : binding.keys()) {
+                int stripe = policyLedger.stripe(key);
+                BatchKey batchKey = new BatchKey(binding.policy().id(), stripe);
+                Batch batch = byShard.computeIfAbsent(batchKey,
+                        id -> new Batch(id, binding.policy(), policyLedger.shards[stripe], new LinkedHashMap<>()));
+                batch.keys.put(key, null);
+            }
+        }
+        List<Batch> batches = new ArrayList<>(byShard.values());
+        batches.sort(Comparator.comparing((Batch b) -> b.id.policyId)
+                .thenComparingInt(b -> b.id.stripe));
+        for (Batch batch : batches) {
+            batch.ledger.lock.lock();
         }
 
-        return handleTierB(keyHash, policy, nowNanos, adaptiveState, scaledLimit);
+        EwmaTrafficEstimator.AdaptiveState state;
+        RateLimitOutcome outcome;
+        try {
+            state = estimator.recordLocalPermits(1L, nowNanos);
+            long retry = 0L;
+            double share = allocation.share(nowNanos);
+            for (Batch batch : batches) {
+                double rate = limitScaler.scale(batch.policy.limitPerSecond(), share);
+                batch.ledger.advance(nowNanos, rate);
+                for (var entry : batch.keys.entrySet()) {
+                    var prepared = batch.ledger.prepare(entry.getKey(), rate, allocatedBurst(batch.policy, share));
+                    entry.setValue(prepared);
+                    retry = Math.max(retry, prepared.retryNanos());
+                }
+            }
+            outcome = retry == 0 ? RateLimitOutcome.allow() : RateLimitOutcome.blocked(retry);
+            if (outcome.allowed()) {
+                for (Batch batch : batches) {
+                    batch.keys.values().forEach(batch.ledger::commit);
+                }
+            }
+        } finally {
+            for (int i = batches.size() - 1; i >= 0; i--) {
+                batches.get(i).ledger.lock.unlock();
+            }
+        }
+        record(outcome, state);
+        return outcome;
+    }
+
+    private record BatchKey(String policyId, int stripe) {
+    }
+
+    private record Batch(BatchKey id, LimitPolicy policy, PermitLedger ledger,
+                         Map<Long, PermitLedger.Prepared> keys) {
+    }
+
+    private PolicyLedger ledgerFor(LimitPolicy policy) {
+        PolicyLedger existing = ledgers.get(policy.id());
+        if (existing != null) {
+            return existing;
+        }
+        synchronized (policies) {
+            if (!policies.containsKey(policy.id())) {
+                registerPolicy(policy);
+            }
+            return ledgers.computeIfAbsent(policy.id(),
+                    id -> new PolicyLedger(capacity, depth, width, observationWindow));
+        }
+    }
+
+    private static final class PolicyLedger {
+
+        private final PermitLedger[] shards;
+
+        PolicyLedger(int capacity, int depth, int width, Duration window) {
+            int count = Integer.highestOneBit(Math.min(64, Math.min(width, Math.max(1, capacity / 16))));
+            shards = new PermitLedger[count];
+            for (int i = 0; i < count; i++) {
+                int shardCapacity = capacity / count + (i < capacity % count ? 1 : 0);
+                int shardWidth = width / count + (i < width % count ? 1 : 0);
+                shards[i] = new PermitLedger(shardCapacity, depth, shardWidth, window);
+            }
+        }
+
+        int stripe(long key) {
+            long h = (key ^ (key >>> 33)) * 0xff51afd7ed558ccdL;
+            h = (h ^ (h >>> 33)) * 0xc4ceb9fe1a85ec53L;
+            return (int) (h ^ (h >>> 33)) & (shards.length - 1);
+        }
+
+        PermitLedger forKey(long key) {
+            return shards[stripe(key)];
+        }
     }
 
     public void registerPolicy(LimitPolicy policy) {
-        policies.put(policy.id(), policy);
+        Objects.requireNonNull(policy);
+        synchronized (policies) {
+            if (!policies.containsKey(policy.id()) && policies.size() >= maxPolicies) {
+                throw new IllegalArgumentException("maximum number of policies exceeded");
+            }
+            policies.put(policy.id(), policy);
+        }
     }
 
     public Collection<LimitPolicy> policies() {
-        return policies.values();
+        return List.copyOf(policies.values());
     }
 
     public FluxGateMetrics metrics() {
@@ -82,140 +215,83 @@ public final class FluxGateLimiter {
         return stats;
     }
 
+    private static double allocatedBurst(LimitPolicy policy, double share) {
+        // Preserve the configured global integer burst envelope across allocations.
+        return Math.floor(Math.max(1d, Math.floor(policy.burstTokens())) * share);
+    }
+
+    /** A demand-independent grant from a trusted allocator, not a traffic estimate. */
+    public void installQuotaLease(double share, long generation, Duration ttl, long nowNanos) {
+        allocation.install(share, generation, ttl, nowNanos);
+    }
+
+    public double quotaShare(long nowNanos) {
+        return allocation.share(nowNanos);
+    }
+
     public void ingestClusterQps(double clusterQps, long nowNanos) {
-        EwmaTrafficEstimator.AdaptiveState state = estimator.ingestClusterEstimate(clusterQps, nowNanos);
-        publishAdaptiveState(state);
+        publishAdaptiveState(estimator.ingestClusterEstimate(clusterQps, nowNanos));
     }
 
     public EwmaTrafficEstimator.AdaptiveState adaptiveState(long nowNanos) {
         return estimator.observe(nowNanos);
     }
 
-    private void publishAdaptiveState(EwmaTrafficEstimator.AdaptiveState state) {
-        metrics.recordAdaptiveState(state);
-        stats.onAdaptiveUpdate(state);
-    }
-
-    private RateLimitOutcome handleTierA(long keyHash,
-                                         long nowNanos,
-                                         EwmaTrafficEstimator.AdaptiveState adaptiveState,
-                                         GcraLimiter limiter) {
-        GcraLimiter.Outcome outcome = limiter.tryAcquire(nowNanos);
+    private void record(RateLimitOutcome outcome, EwmaTrafficEstimator.AdaptiveState state) {
+        // The observer must not change an already committed admission decision.
         if (outcome.allowed()) {
-            onAllowed(keyHash, nowNanos);
-            return RateLimitOutcome.allow();
-        }
-
-        metrics.recordBlocked();
-        stats.onBlocked();
-        publishAdaptiveState(adaptiveState);
-        return RateLimitOutcome.blocked(outcome.retryAfterNanos());
-    }
-
-    private RateLimitOutcome handleTierB(long keyHash,
-                                         LimitPolicy policy,
-                                         long nowNanos,
-                                         EwmaTrafficEstimator.AdaptiveState adaptiveState,
-                                         double scaledLimit) {
-        long allowedBudget = computeAllowedBudget(scaledLimit, policy);
-        long currentEstimate = sketch.estimate(keyHash);
-        long projected = safeIncrement(currentEstimate);
-        if (projected > allowedBudget) {
-            metrics.recordBlocked();
-            stats.onBlocked();
-            publishAdaptiveState(adaptiveState);
-            long retryAfter = computeSketchRetryAfterNanos(scaledLimit, policy);
-            return RateLimitOutcome.blocked(retryAfter);
-        }
-
-        onAllowed(keyHash, nowNanos);
-        long promotionThresholdCount = projected;
-        if (shouldPromote(keyHash, scaledLimit, policy, allowedBudget, promotionThresholdCount)) {
-            GcraLimiter limiter = hotCache.getOrCompute(keyHash,
-                    () -> new GcraLimiter(Duration.ofSeconds(1).toNanos(), scaledLimit, policy.burstTokens()));
-            limiter.tryAcquire(nowNanos);
-        }
-        return RateLimitOutcome.allow();
-    }
-
-    private void onAllowed(long keyHash, long nowNanos) {
-        metrics.recordAllowed();
-        stats.onAllowed();
-        EwmaTrafficEstimator.AdaptiveState updatedState = estimator.recordLocalPermits(1L, nowNanos);
-        publishAdaptiveState(updatedState);
-        sketch.increment(keyHash, nowNanos);
-        heavyKeeper.offer(keyHash);
-    }
-
-    private long computeAllowedBudget(double scaledLimit, LimitPolicy policy) {
-        double rotationSeconds = rotationPeriodNanos / 1_000_000_000d;
-        double sanitizedLimit = Math.max(0d, scaledLimit);
-        double baseBudget = sanitizedLimit * rotationSeconds;
-        if (rotationSeconds < 1d) {
-            baseBudget = Math.max(baseBudget, sanitizedLimit);
-        }
-
-        double burstBudget;
-        double burstTokens = Math.max(0d, policy.burstTokens());
-        if (rotationSeconds >= 1d) {
-            burstBudget = Math.max(0d, burstTokens - sanitizedLimit);
+            stats.onAllowed();
         } else {
-            burstBudget = burstTokens;
+            stats.onBlocked();
         }
-
-        long budget = (long) Math.ceil(baseBudget + burstBudget);
-        if (budget <= 0L) {
-            return 0L;
+        try {
+            if (outcome.allowed()) {
+                metrics.recordAllowed();
+            } else {
+                metrics.recordBlocked();
+            }
+        } catch (RuntimeException ignored) {
+            // User-defined telemetry is best effort.
         }
-        return Math.max(1L, budget);
+        publishAdaptiveState(state);
     }
 
-    private long computeSketchRetryAfterNanos(double scaledLimit, LimitPolicy policy) {
-        double windowSeconds = Math.max(1d, policy.windowSeconds());
-        double permitsPerSecond = Math.max(1d, scaledLimit);
-        double burstSeconds = Math.max(0d, policy.burstTokens()) / permitsPerSecond;
-        double totalSeconds = windowSeconds + burstSeconds;
-        double nanos = totalSeconds * 1_000_000_000d;
-        if (nanos >= Long.MAX_VALUE) {
-            return Long.MAX_VALUE;
+    private void publishAdaptiveState(EwmaTrafficEstimator.AdaptiveState state) {
+        stats.onAdaptiveUpdate(state);
+        try {
+            metrics.recordAdaptiveState(state);
+        } catch (RuntimeException ignored) {
+            // User-defined telemetry is best effort.
         }
-        return Math.max(1L, (long) Math.ceil(nanos));
     }
 
-    private long safeIncrement(long value) {
-        return value == Long.MAX_VALUE ? Long.MAX_VALUE : value + 1;
-    }
-
-    private boolean shouldPromote(long keyHash,
-                                  double scaledLimit,
-                                  LimitPolicy policy,
-                                  long allowedBudget,
-                                  long observedCount) {
-        int heavyEstimate = heavyKeeper.estimate(keyHash);
-        long burstFloor = (long) Math.ceil(Math.max(0d, policy.burstTokens()));
-        long limitFloor = (long) Math.ceil(Math.max(0d, scaledLimit));
-        long promotionThreshold = Math.max(10L, Math.max(burstFloor, limitFloor));
-        if (heavyEstimate < promotionThreshold) {
-            return false;
-        }
-        long requiredCount = Math.min(allowedBudget, promotionThreshold);
-        return observedCount >= requiredCount;
-    }
-
-    /**
-     * Returns whether a given key hash is currently present in the Tier-A hot cache.
-     * This is a read-only helper used by benchmarks and diagnostics.
-     */
     public boolean isHot(long keyHash) {
-        return hotCache.isHot(keyHash);
+        for (PolicyLedger policyLedger : ledgers.values()) {
+            PermitLedger ledger = policyLedger.forKey(keyHash);
+            ledger.lock.lock();
+            try {
+                if (ledger.isHot(keyHash)) {
+                    return true;
+                }
+            } finally {
+                ledger.lock.unlock();
+            }
+        }
+        return false;
     }
 
-    /**
-     * Returns the sketch's estimate for the provided key.
-     * Exposed for benchmark verification and diagnostics.
-     */
     public long sketchEstimate(long keyHash) {
-        return sketch.estimate(keyHash);
+        long estimate = 0;
+        for (PolicyLedger policyLedger : ledgers.values()) {
+            PermitLedger ledger = policyLedger.forKey(keyHash);
+            ledger.lock.lock();
+            try {
+                estimate = Math.max(estimate, ledger.observations(keyHash));
+            } finally {
+                ledger.lock.unlock();
+            }
+        }
+        return estimate;
     }
 
     public record RateLimitOutcome(boolean allowed, long retryAfterNanos) {
@@ -234,16 +310,17 @@ public final class FluxGateLimiter {
 
     public static final class Builder {
         private int shardCapacity = 65_536;
+        private int maxPolicies = 32;
         private int sketchDepth = 4;
         private int sketchWidth = 1 << 16;
         private Duration rotationPeriod = Duration.ofSeconds(1);
-        private Duration sliceWindow = Duration.ofSeconds(10);
-        private int heavyKeeperCapacity = 1024;
-        private double heavyKeeperDecay = 0.9d;
+        private Duration sliceWindow;
         private FluxGateMetrics metrics = FluxGateMetrics.noop();
-        private FluxGateStats stats = new FluxGateStats();
-        private EwmaTrafficEstimator estimator = new EwmaTrafficEstimator();
+        private FluxGateStats stats;
+        private EwmaTrafficEstimator estimator;
         private LimitScaler limitScaler = new LimitScaler();
+        private double quotaShare = 1d;
+        private boolean leasedQuota;
         private Collection<LimitPolicy> policies = PolicyCompiler.defaults().policies();
 
         public Builder withShardCapacity(int shardCapacity) {
@@ -294,6 +371,25 @@ public final class FluxGateLimiter {
 
         public Builder withLimitScaler(LimitScaler limitScaler) {
             this.limitScaler = limitScaler;
+            return this;
+        }
+
+        /** Static hard share; the sum across all instances must not exceed one. */
+        public Builder withQuotaShare(double share) {
+            this.quotaShare = share;
+            this.leasedQuota = false;
+            return this;
+        }
+
+        /** Requires a current trusted lease; no lease or expiry means deny. */
+        public Builder withLeasedQuotaShare(double ceiling) {
+            this.quotaShare = ceiling;
+            this.leasedQuota = true;
+            return this;
+        }
+
+        public Builder withMaxPolicies(int count) {
+            this.maxPolicies = count;
             return this;
         }
 

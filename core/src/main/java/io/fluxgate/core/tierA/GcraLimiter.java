@@ -1,51 +1,47 @@
 package io.fluxgate.core.tierA;
 
 import java.time.Duration;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
-/**
- * A simple lock-free GCRA (token bucket) implementation using CAS loops.
- */
+/** Standalone lock-free GCRA with monotonic nanoTime differences. */
 public final class GcraLimiter {
 
-    private final long periodNanos;
-    private final double permitsPerSecond;
-    private final long burstTokens;
-    private final AtomicLong tatNanos = new AtomicLong(Long.MIN_VALUE);
+    private final long interval;
+    private final long burstAllowance;
+    private final boolean disabled;
+    private final AtomicReference<Long> tatNanos = new AtomicReference<>();
 
     public GcraLimiter(double permitsPerSecond, double burstTokens) {
         this(Duration.ofSeconds(1).toNanos(), permitsPerSecond, burstTokens);
     }
 
     public GcraLimiter(long periodNanos, double permitsPerSecond, double burstTokens) {
-        this.periodNanos = periodNanos;
-        this.permitsPerSecond = permitsPerSecond;
-        this.burstTokens = (long) Math.max(1, Math.ceil(burstTokens));
+        if (periodNanos <= 0 || !Double.isFinite(permitsPerSecond) || permitsPerSecond < 0
+                || !Double.isFinite(burstTokens) || burstTokens < 0) {
+            throw new IllegalArgumentException("invalid GCRA parameters");
+        }
+        disabled = permitsPerSecond == 0d;
+        double intervalValue = disabled ? 1d : Math.ceil(periodNanos / permitsPerSecond);
+        double burst = Math.max(1d, Math.floor(burstTokens));
+        if (intervalValue * burst >= Long.MAX_VALUE / 2d) {
+            throw new IllegalArgumentException("GCRA debt exceeds representable range");
+        }
+        interval = Math.max(1L, (long) intervalValue);
+        burstAllowance = interval * ((long) burst - 1L);
     }
 
     public Outcome tryAcquire(long nowNanos) {
-        long period = (long) (periodNanos / permitsPerSecond);
-        if (period <= 0) {
-            period = 1;
-        }
-        long burstMultiplier = Math.max(0L, burstTokens - 1);
-        long burstAllowance;
-        if (burstMultiplier == 0) {
-            burstAllowance = 0;
-        } else if (burstMultiplier > Long.MAX_VALUE / period) {
-            burstAllowance = Long.MAX_VALUE;
-        } else {
-            burstAllowance = period * burstMultiplier;
+        if (disabled) {
+            return new Outcome(false, Long.MAX_VALUE);
         }
         while (true) {
-            long lastTat = tatNanos.get();
-            long tat = lastTat == Long.MIN_VALUE ? nowNanos : lastTat;
-            long newTat = Math.max(tat, nowNanos) + period;
-            long allowAt = tat - burstAllowance;
-            if (nowNanos < allowAt) {
-                return new Outcome(false, allowAt - nowNanos);
+            Long last = tatNanos.get();
+            long debt = last == null ? 0L : Math.max(0L, last - nowNanos);
+            if (debt > burstAllowance) {
+                return new Outcome(false, debt - burstAllowance);
             }
-            if (tatNanos.compareAndSet(lastTat, newTat)) {
+            long next = nowNanos + debt + interval;
+            if (tatNanos.compareAndSet(last, next)) {
                 return new Outcome(true, 0);
             }
         }

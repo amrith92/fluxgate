@@ -1,6 +1,7 @@
 package io.fluxgate.core.policy;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 /**
@@ -10,10 +11,17 @@ import java.util.List;
  */
 public record PolicyMatchResult(boolean matched, List<KeyContext> keyContexts) {
 
+    private static final int MAX_CONTEXTS = 256;
     private static final PolicyMatchResult NOT_MATCHED = new PolicyMatchResult(false, List.of());
 
     public PolicyMatchResult {
-        keyContexts = keyContexts == null ? List.of() : List.copyOf(keyContexts);
+        keyContexts = keyContexts == null ? List.of() : List.copyOf(new LinkedHashSet<>(keyContexts));
+        if (keyContexts.size() > MAX_CONTEXTS) {
+            throw new IllegalArgumentException("too many policy key contexts");
+        }
+        if (matched && keyContexts.isEmpty()) {
+            keyContexts = List.of(KeyContext.empty());
+        }
     }
 
     public static PolicyMatchResult matched(KeyContext context) {
@@ -36,7 +44,9 @@ public record PolicyMatchResult(boolean matched, List<KeyContext> keyContexts) {
             }
             contexts = combine(contexts, result.keyContexts());
             if (contexts.isEmpty()) {
-                return notMatched();
+                // All predicates matched but their dimensions cannot form one tuple.
+                // Fall back to policy scope, never silently skip a matching policy.
+                contexts = List.of(KeyContext.empty());
             }
         }
         return new PolicyMatchResult(true, contexts);
@@ -53,6 +63,9 @@ public record PolicyMatchResult(boolean matched, List<KeyContext> keyContexts) {
             if (result.matched()) {
                 matched = true;
                 contexts.addAll(result.keyContexts());
+                if (contexts.size() > MAX_CONTEXTS) {
+                    throw new IllegalArgumentException("too many policy key contexts");
+                }
             }
         }
         if (!matched) {
@@ -72,6 +85,9 @@ public record PolicyMatchResult(boolean matched, List<KeyContext> keyContexts) {
         for (KeyContext l : left) {
             for (KeyContext r : right) {
                 l.merge(r).ifPresent(combined::add);
+                if (combined.size() > MAX_CONTEXTS) {
+                    throw new IllegalArgumentException("too many policy key contexts");
+                }
             }
         }
         return combined;

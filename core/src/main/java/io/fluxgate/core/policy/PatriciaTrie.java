@@ -2,50 +2,39 @@ package io.fluxgate.core.policy;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
-import java.util.ArrayList;
-import java.util.List;
 
-/**
- * Compact Patricia trie for IPv4 CIDR prefixes. The trie is built during policy compilation
- * and flattened into cache-friendly arrays for lookups.
- */
+/** Numeric IPv4/IPv6 CIDR trie. No DNS resolution is permitted. */
 final class PatriciaTrie {
 
-    private final Node root = new Node(0, 0, false);
+    private final Node ipv4 = new Node();
+    private final Node ipv6 = new Node();
     private boolean frozen;
 
-    private int[] prefixes;
-    private byte[] lengths;
-    private int[] children;
-    private byte[] terminal;
-    private int[] masks;
-
     void insert(String cidr) {
-        ensureNotFrozen();
-        Prefix prefix = Prefix.parse(cidr);
-        insert(root, prefix.address(), prefix.length());
+        if (frozen) {
+            throw new IllegalStateException("Trie already frozen");
+        }
+        String[] parts = cidr.split("/", -1);
+        if (parts.length > 2) {
+            throw new IllegalArgumentException("invalid CIDR");
+        }
+        byte[] address = parse(parts[0]);
+        int length = parts.length == 1 ? address.length * 8 : Integer.parseInt(parts[1]);
+        if (length < 0 || length > address.length * 8) {
+            throw new IllegalArgumentException("invalid CIDR prefix length");
+        }
+        Node node = address.length == 4 ? ipv4 : ipv6;
+        for (int i = 0; i < length; i++) {
+            int bit = bit(address, i);
+            if (node.children[bit] == null) {
+                node.children[bit] = new Node();
+            }
+            node = node.children[bit];
+        }
+        node.terminal = true;
     }
 
     void freeze() {
-        if (frozen) {
-            return;
-        }
-        List<Node> ordered = new ArrayList<>();
-        assignIndices(root, ordered);
-        prefixes = new int[ordered.size()];
-        lengths = new byte[ordered.size()];
-        children = new int[ordered.size() * 2];
-        terminal = new byte[ordered.size()];
-        masks = new int[ordered.size()];
-        for (int i = 0; i < ordered.size(); i++) {
-            Node node = ordered.get(i);
-            prefixes[i] = node.prefix;
-            lengths[i] = (byte) node.length;
-            terminal[i] = (byte) (node.terminal ? 1 : 0);
-            masks[i] = mask(node.length);
-            children[i * 2] = node.zero != null ? node.zero.index : -1;
-            children[i * 2 + 1] = node.one != null ? node.one.index : -1;
-        }
         frozen = true;
     }
 
@@ -53,197 +42,71 @@ final class PatriciaTrie {
         if (!frozen) {
             throw new IllegalStateException("Trie must be frozen before lookups");
         }
-        if (ip == null || ip.isEmpty()) {
-            return false;
-        }
-        int address;
+        final byte[] address;
         try {
-            address = Prefix.toAddress(ip);
-        } catch (UnknownHostException e) {
+            address = parse(ip);
+        } catch (IllegalArgumentException e) {
             return false;
         }
-        int index = 0;
-        if (terminal[index] == 1) {
-            return true;
-        }
-        while (true) {
-            int nodeLength = lengths[index] & 0xff;
-            if (nodeLength == 32) {
-                return terminal[index] == 1;
-            }
-            int bit = (address >>> (31 - nodeLength)) & 1;
-            int childIndex = children[index * 2 + bit];
-            if (childIndex < 0) {
-                return false;
-            }
-            if ((address & masks[childIndex]) != prefixes[childIndex]) {
-                return false;
-            }
-            if (terminal[childIndex] == 1) {
+        Node node = address.length == 4 ? ipv4 : ipv6;
+        for (int i = 0; node != null && i < address.length * 8; i++) {
+            if (node.terminal) {
                 return true;
             }
-            index = childIndex;
+            node = node.children[bit(address, i)];
+        }
+        return node != null && node.terminal;
+    }
+
+    static String canonical(String ip) {
+        if (ip == null) {
+            return null;
+        }
+        try {
+            return InetAddress.getByAddress(parse(ip)).getHostAddress();
+        } catch (UnknownHostException | IllegalArgumentException e) {
+            return null;
         }
     }
 
-    private void insert(Node node, int prefix, int length) {
-        if (length == node.length && node.prefix == (prefix & mask(length))) {
-            node.terminal = true;
-            return;
+    private static byte[] parse(String ip) {
+        if (ip == null || ip.length() > 45 || ip.isEmpty()) {
+            throw new IllegalArgumentException("invalid IP literal");
         }
-        int bit = bitAt(prefix, node.length);
-        Node child = bit == 0 ? node.zero : node.one;
-        if (child == null) {
-            Node newChild = new Node(prefix & mask(length), length, true);
-            if (bit == 0) {
-                node.zero = newChild;
-            } else {
-                node.one = newChild;
+        if (ip.indexOf(':') >= 0) {
+            if (!ip.matches("[0-9a-fA-F:.]+")) {
+                throw new IllegalArgumentException("invalid IPv6 literal");
             }
-            return;
-        }
-        int common = commonPrefixLength(prefix, length, child.prefix, child.length);
-        if (common == child.length) {
-            if (common == length) {
-                child.terminal = true;
-            } else {
-                insert(child, prefix, length);
-            }
-            return;
-        }
-        if (common == length) {
-            Node newNode = new Node(prefix & mask(length), length, true);
-            int childBit = bitAt(child.prefix, length);
-            if (childBit == 0) {
-                newNode.zero = child;
-            } else {
-                newNode.one = child;
-            }
-            if (bit == 0) {
-                node.zero = newNode;
-            } else {
-                node.one = newNode;
-            }
-            return;
-        }
-        Node split = new Node(child.prefix & mask(common), common, common == length);
-        int childBit = bitAt(child.prefix, common);
-        if (common < length) {
-            int newBit = bitAt(prefix, common);
-            Node newNode = new Node(prefix & mask(length), length, true);
-            if (newBit == 0) {
-                split.zero = newNode;
-                split.one = child;
-            } else {
-                split.one = newNode;
-                split.zero = child;
-            }
-        } else {
-            if (childBit == 0) {
-                split.zero = child;
-            } else {
-                split.one = child;
+            try {
+                return InetAddress.getByName(ip).getAddress();
+            } catch (UnknownHostException e) {
+                throw new IllegalArgumentException("invalid IPv6 literal", e);
             }
         }
-        if (bit == 0) {
-            node.zero = split;
-        } else {
-            node.one = split;
+        String[] parts = ip.split("\\.", -1);
+        if (parts.length != 4) {
+            throw new IllegalArgumentException("invalid IPv4 literal");
         }
+        byte[] bytes = new byte[4];
+        for (int i = 0; i < parts.length; i++) {
+            if (!parts[i].matches("0|[1-9][0-9]{0,2}")) {
+                throw new IllegalArgumentException("invalid IPv4 literal");
+            }
+            int value = Integer.parseInt(parts[i]);
+            if (value > 255) {
+                throw new IllegalArgumentException("invalid IPv4 literal");
+            }
+            bytes[i] = (byte) value;
+        }
+        return bytes;
     }
 
-    private static int mask(int length) {
-        if (length == 0) {
-            return 0;
-        }
-        return -1 << (32 - length);
-    }
-
-    private static int bitAt(int value, int index) {
-        if (index >= 32) {
-            return 0;
-        }
-        return (value >>> (31 - index)) & 1;
-    }
-
-    private static int commonPrefixLength(int aPrefix, int aLength, int bPrefix, int bLength) {
-        int max = Math.min(aLength, bLength);
-        if (max == 0) {
-            return 0;
-        }
-        int xor = (aPrefix ^ bPrefix) & mask(max);
-        if (xor == 0) {
-            return max;
-        }
-        return Integer.numberOfLeadingZeros(xor);
-    }
-
-    private void assignIndices(Node node, List<Node> ordered) {
-        node.index = ordered.size();
-        ordered.add(node);
-        if (node.zero != null) {
-            assignIndices(node.zero, ordered);
-        }
-        if (node.one != null) {
-            assignIndices(node.one, ordered);
-        }
-    }
-
-    private void ensureNotFrozen() {
-        if (frozen) {
-            throw new IllegalStateException("Trie already frozen");
-        }
+    private static int bit(byte[] address, int index) {
+        return (address[index / 8] >>> (7 - index % 8)) & 1;
     }
 
     private static final class Node {
-        private final int prefix;
-        private final int length;
-        private Node zero;
-        private Node one;
+        private final Node[] children = new Node[2];
         private boolean terminal;
-        private int index;
-
-        private Node(int prefix, int length, boolean terminal) {
-            this.prefix = prefix;
-            this.length = length;
-            this.terminal = terminal;
-        }
-    }
-
-    record Prefix(int address, int length) {
-
-        static Prefix parse(String cidr) {
-            String trimmed = cidr.trim();
-            int slashIndex = trimmed.indexOf('/');
-            if (slashIndex < 0) {
-                return new Prefix(toAddressUnchecked(trimmed), 32);
-            }
-            int address = toAddressUnchecked(trimmed.substring(0, slashIndex));
-            int length = Integer.parseInt(trimmed.substring(slashIndex + 1));
-            if (length < 0 || length > 32) {
-                throw new IllegalArgumentException("CIDR prefix length must be between 0 and 32: " + cidr);
-            }
-            return new Prefix(address, length);
-        }
-
-        static int toAddressUnchecked(String ip) {
-            try {
-                return toAddress(ip);
-            } catch (UnknownHostException e) {
-                throw new IllegalArgumentException("Invalid IP address: " + ip, e);
-            }
-        }
-
-        static int toAddress(String ip) throws UnknownHostException {
-            byte[] address = InetAddress.getByName(ip).getAddress();
-            if (address.length != 4) {
-                throw new UnknownHostException("Only IPv4 addresses supported: " + ip);
-            }
-            int result = 0;
-            for (byte b : address) {
-                result = (result << 8) | (b & 0xff);
-            }
-            return result;
-        }
     }
 }
