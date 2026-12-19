@@ -88,11 +88,15 @@ project(':core') {
         classpath = sourceSets.test.runtimeClasspath
         mainClass = 'io.ratebraid.core.LocalEscrowExperiment'
         maxHeapSize = '256m'
-        def report = layout.buildDirectory.file('reports/local-escrow/replay.csv')
+        def holdout = providers.gradleProperty('escrowHoldout').isPresent()
+        systemProperty 'ratebraid.holdout', holdout
+        def folder = holdout ? 'local-escrow-holdout' : 'local-escrow'
+        def report = layout.buildDirectory.file("reports/${folder}/replay.csv")
         doFirst {
             report.get().asFile.parentFile.mkdirs()
         }
-        args report.get().asFile.absolutePath
+        args report.get().asFile.absolutePath,
+                layout.buildDirectory.file("reports/${folder}/migration.csv").get().asFile.absolutePath
     }
 
     tasks.register('trafficShapeExperiment', JavaExec) {
@@ -109,6 +113,51 @@ project(':core') {
         mainClass = 'io.ratebraid.core.AdmissionLaneExperiment'
         maxHeapSize = '512m'
         args layout.buildDirectory.file('reports/admission-lanes/admission-lanes.csv').get().asFile.absolutePath
+    }
+
+    tasks.register('incrementalTrafficShapeExperiment', JavaExec) {
+        dependsOn tasks.named('testClasses')
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'io.ratebraid.core.TrafficShapeExperiment'
+        maxHeapSize = '512m'
+        systemProperty 'ratebraid.incrementalReplay', 'true'
+        args '--full', layout.buildDirectory.file('reports/conservation/incremental.csv').get().asFile.absolutePath
+    }
+
+    tasks.register('gatedTrafficShapeExperiment', JavaExec) {
+        dependsOn tasks.named('testClasses')
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'io.ratebraid.core.TrafficShapeExperiment'
+        maxHeapSize = '512m'
+        systemProperty 'ratebraid.gatedReplay', 'true'
+        args '--full', layout.buildDirectory.file('reports/conservation/gated.csv').get().asFile.absolutePath
+    }
+
+    tasks.register('coalescedTrafficShapeExperiment', JavaExec) {
+        dependsOn tasks.named('testClasses')
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'io.ratebraid.core.TrafficShapeExperiment'
+        maxHeapSize = '512m'
+        systemProperty 'ratebraid.coalescedReplay', 'true'
+        args '--full', layout.buildDirectory.file('reports/conservation/coalesced.csv').get().asFile.absolutePath
+    }
+
+    tasks.register('conservationTrafficShapeExperiment', JavaExec) {
+        dependsOn tasks.named('testClasses')
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'io.ratebraid.core.TrafficShapeExperiment'
+        maxHeapSize = '512m'
+        systemProperty 'ratebraid.conservationReplay', 'true'
+        args '--full', layout.buildDirectory.file('reports/conservation/traffic-shapes.csv').get().asFile.absolutePath
+    }
+
+    tasks.register('conservationAdmissionLaneExperiment', JavaExec) {
+        dependsOn tasks.named('testClasses')
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'io.ratebraid.core.AdmissionLaneExperiment'
+        maxHeapSize = '512m'
+        systemProperty 'ratebraid.conservationReplay', 'true'
+        args layout.buildDirectory.file('reports/conservation/admission-lanes.csv').get().asFile.absolutePath
     }
 
     dependencies {

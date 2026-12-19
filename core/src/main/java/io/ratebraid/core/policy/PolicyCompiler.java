@@ -19,6 +19,9 @@ import java.util.TreeMap;
 
 public final class PolicyCompiler {
 
+    private static final int MAX_DEPTH = 32;
+    private static final int MAX_SIZE = 1_000_000;
+
     private PolicyCompiler() {
         throw new IllegalStateException("Cannot instantitate " + PolicyCompiler.class);
     }
@@ -35,8 +38,8 @@ public final class PolicyCompiler {
         LoaderOptions options = new LoaderOptions();
         options.setAllowDuplicateKeys(false);
         options.setMaxAliasesForCollections(10);
-        options.setNestingDepthLimit(32);
-        options.setCodePointLimit(1_000_000);
+        options.setNestingDepthLimit(MAX_DEPTH);
+        options.setCodePointLimit(MAX_SIZE);
         Yaml yaml = new Yaml(new SafeConstructor(options));
         Object root = yaml.load(in);
         if (!(root instanceof Map<?, ?> map)) {
@@ -47,11 +50,12 @@ public final class PolicyCompiler {
             throw new IllegalArgumentException("configuration must contain a policies list");
         }
         List<LimitPolicy> policies = new ArrayList<>();
+        MatchSources sources = new MatchSources();
         for (Object element : iterable) {
             if (!(element instanceof Map<?, ?> policyMap)) {
                 throw new IllegalArgumentException("each policy must be a map");
             }
-            policies.addAll(parsePolicies(policyMap));
+            policies.addAll(parsePolicies(policyMap, sources));
         }
         return new CompiledPolicySet(policies);
     }
@@ -65,8 +69,20 @@ public final class PolicyCompiler {
      * Classification uses only application-supplied trusted attributes.
      */
     static List<LimitPolicy> parsePolicies(Map<?, ?> policyMap) {
-        if (!policyMap.containsKey("partition")) {
-            return List.of(parsePolicy(policyMap));
+        return parsePolicies(policyMap, new MatchSources());
+    }
+
+    private static List<LimitPolicy> parsePolicies(Map<?, ?> policyMap, MatchSources sources) {
+        boolean partitioned = policyMap.containsKey("partition");
+        Object selector = null;
+        if (List.of("policy").equals(policyMap.get("keyBy"))
+                || partitioned && !policyMap.containsKey("keyBy")) {
+            // Per-document opaque tokens. No raw YAML is retained in a compiled plan.
+            selector = sources.selector(policyMap.get("match"));
+        }
+        if (!partitioned) {
+            var coverage = selector == null ? null : new BudgetElimination.Coverage(selector, 1);
+            return List.of(parsePolicy(policyMap, coverage));
         }
         Object partitionNode = policyMap.get("partition");
         if (!(partitionNode instanceof Map<?, ?> partition)
@@ -109,6 +125,7 @@ public final class PolicyCompiler {
         LimitPolicy base = parsePolicy(baseMap);
         BigDecimal totalBurst = BigDecimal.valueOf(Math.max(1d, Math.floor(base.burstTokens())));
         List<LimitPolicy> result = new ArrayList<>();
+        var coverage = selector == null ? null : new BudgetElimination.Coverage(selector, shares.size());
         for (var entry : shares.entrySet()) {
             String name = entry.getKey();
             BigDecimal share = entry.getValue();
@@ -127,14 +144,59 @@ public final class PolicyCompiler {
             };
             ScopedPolicyMatcher scoped = (ScopedPolicyMatcher) base.matcher();
             PolicyMatcher classMatcher = new ScopedPolicyMatcher(
-                    context -> selectedClass.test(context) && scoped.matches(context), scoped.dimensions());
+                    context -> selectedClass.test(context) && scoped.matches(context), scoped.dimensions(), coverage);
             result.add(new LimitPolicy(base.id() + "/class/" + name, allocatedRate,
                     burst, base.windowSeconds(), classMatcher));
         }
         return List.copyOf(result);
     }
 
+    // Compare typed, ordered predicate trees, including nested maps whose values
+    // may be converted to strings by a matcher. Never compare YAML by toString().
+    private static final class MatchSources {
+        private record Mapping(List<Object> entries) {
+        }
+
+        private final Map<Object, Object> selectors = new HashMap<>();
+        private int remaining = MAX_SIZE;
+
+        Object selector(Object node) {
+            return selectors.computeIfAbsent(orderedSource(node, 0), unused -> new Object());
+        }
+
+        private Object orderedSource(Object node, int depth) {
+            // Apply the document bounds to expanded aliases too. A recursive
+            // reference fails here before predicate compilation or hashing.
+            if (depth > MAX_DEPTH || --remaining < 0) {
+                throw new IllegalArgumentException("expanded match exceeds configuration bounds");
+            }
+            if (node instanceof Map<?, ?> map) {
+                List<Object> entries = new ArrayList<>();
+                map.forEach((name, value) -> {
+                    entries.add(orderedSource(name, depth + 1));
+                    entries.add(orderedSource(value, depth + 1));
+                });
+                return new Mapping(entries);
+            }
+            if (node instanceof Iterable<?> iterable) {
+                List<Object> entries = new ArrayList<>();
+                for (var item : iterable) {
+                    entries.add(orderedSource(item, depth + 1));
+                }
+                return node instanceof List<?> ? entries : new Object();
+            }
+            if (node == null || node instanceof String || node instanceof Number || node instanceof Boolean) {
+                return node;
+            }
+            return new Object(); // unfamiliar YAML types never establish equivalence
+        }
+    }
+
     static LimitPolicy parsePolicy(Map<?, ?> policyMap) {
+        return parsePolicy(policyMap, null);
+    }
+
+    private static LimitPolicy parsePolicy(Map<?, ?> policyMap, BudgetElimination.Coverage coverage) {
         Object idNode = policyMap.get("id");
         if (idNode == null) {
             throw new IllegalArgumentException("policy ID is required");
@@ -149,7 +211,7 @@ public final class PolicyCompiler {
         double burst = toDouble(policyMap.get("burst"), limit);
         long window = toLong(policyMap.get("windowSeconds"), 60L);
         PolicyMatcher matcher = policyMap.containsKey("keyBy")
-                ? explicitKeyMatcher(parsePredicate(policyMap.get("match")), policyMap.get("keyBy"))
+                ? explicitKeyMatcher(parsePredicate(policyMap.get("match")), policyMap.get("keyBy"), coverage)
                 : parseMatcher(policyMap.get("match"));
         return new LimitPolicy(id, limit, burst, window, matcher);
     }
@@ -230,7 +292,7 @@ public final class PolicyCompiler {
      * Missing identities share a policy-scoped fallback budget for that dimension.
      */
     private static PolicyMatcher explicitKeyMatcher(java.util.function.Predicate<PolicyContext> matcher,
-                                                    Object node) {
+                                                    Object node, BudgetElimination.Coverage coverage) {
         if (!(node instanceof List<?> list) || list.isEmpty() || list.size() > 16) {
             throw new IllegalArgumentException("keyBy must be a list of 1 to 16 dimensions");
         }
@@ -258,7 +320,7 @@ public final class PolicyCompiler {
             }
             dimensions.add(dimension);
         }
-        return new ScopedPolicyMatcher(matcher, dimensions);
+        return new ScopedPolicyMatcher(matcher, dimensions, coverage);
     }
 
     static PolicyMatcher parseMatcher(Object node) {

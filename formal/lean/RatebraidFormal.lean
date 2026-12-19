@@ -255,6 +255,17 @@ theorem transferFits {receiver amount cap : Nat}
     (h : amount ≤ cap - receiver) (hc : receiver ≤ cap) :
     receiver + amount ≤ cap := by omega
 
+/-- A sibling top-up follows the mandatory debit. Natural subtraction
+truncates negative headroom to zero, which fails the positive transfer guard. -/
+theorem siblingTopUp {unit limit donor receiver dcap rcap amount : Nat}
+    (hu : 0 < unit) (hc : receiver ≤ rcap) (hd : donor ≤ dcap)
+    (hm : amount = min (min limit (rcap - receiver)) (donor - max unit (dcap - dcap / 2)))
+    (ht : unit ≤ amount) :
+    (donor - amount) + (receiver + amount) = donor + receiver ∧
+    receiver + amount ≤ rcap ∧ amount ≤ limit ∧
+    unit ≤ donor - amount ∧ dcap ≤ 2 * (donor - amount) ∧ donor - amount ≤ dcap := by
+  omega
+
 theorem capShrinkConservation (credit cap : Nat) :
     min credit cap + (credit - min credit cap) = credit := by
   have h := Nat.min_le_left credit cap
@@ -356,6 +367,87 @@ theorem proportionalDeficit (counts : List Nat) (burst : Nat)
     _ = _ := weightedTotal counts (counts.length - 1)
 
 
+/-- When an integer virtual-time ledger becomes full at a fractional
+    position, anchoring the next debt at the ceiling (not the floor)
+    cannot credit any fraction earned before saturation. Quantities on
+    the right use the common denominator scale. -/
+theorem ceilingAnchor (q r unit scale : Nat) (hr : r < scale) :
+    q * scale + r + unit * scale ≤
+      (q + (if r = 0 then 0 else 1) + unit) * scale := by
+  by_cases h : r = 0
+  · simp [h, Nat.add_mul]
+  · simp only [if_neg h, Nat.add_mul, Nat.one_mul]
+    omega
+
+/-- A full donor of cap d exchanges its allocation with a smaller borrower
+    of cap b and current balance c. Move exactly d-b credit. The donor
+    ends full under b, the borrower's new balance fits d, and totals hold. -/
+theorem fullOwnerExchange (d b c donorRate borrowerRate : Nat)
+    (ordered : b ≤ d) (fits : c ≤ b) :
+    d - (d - b) = b ∧ c + (d - b) ≤ d ∧
+    (d - (d - b)) + (c + (d - b)) = d + c ∧
+    b + d = d + b ∧ borrowerRate + donorRate = donorRate + borrowerRate := by
+  omega
+
+/-- At grant replacement the virtual origin can be moved to dominate
+    all old cells (including one quantum of ceiling slack). Every cold
+    recovery starts at exactly the new empty floor, even for a shrink. -/
+theorem grantResetFloor (clock oldCap newCap cell : Nat)
+    (bounded : cell ≤ clock + oldCap + 1) :
+    let origin := clock + (oldCap + 1 - newCap)
+    max cell (origin + newCap) = origin + newCap := by
+  dsimp
+  omega
+
+/-- Compare a keyed timestamp as a whole/residue pair. The Java min/max
+    comparisons are comparisons in exact sub-nano-permit units. -/
+theorem timestampOrder (a b r s : Nat) (hr : r < 1000000000) (hs : s < 1000000000) :
+    (a < b ∨ (a = b ∧ r < s)) ↔
+    a * 1000000000 + r < b * 1000000000 + s := by omega
+
+/-- Exact integer retry: the returned delay is sufficient and every shorter
+    delay leaves a positive deficit. -/
+theorem retryMinimal (missing rate : Nat) (hm : 0 < missing) (hr : 0 < rate) :
+    let delay := 1 + (missing - 1) / rate
+    missing ≤ delay * rate ∧ ∀ d < delay, d * rate < missing := by
+  dsimp
+  constructor
+  · have h := (Nat.div_lt_iff_lt_mul hr).mp
+      (show (missing - 1) / rate < 1 + (missing - 1) / rate by omega)
+    omega
+  · intro d hd
+    have h := (Nat.le_div_iff_mul_le hr).mp
+      (show d ≤ (missing - 1) / rate by omega)
+    omega
+
+/-- Any finite list of child numerators represented on a common denominator.
+    Use once for scaled rates and once for scaled integer bursts. -/
+theorem compiledFloors (xs : List Nat) (parent scale : Nat)
+    (hs : 0 < scale) (covers : xs.sum ≤ parent) :
+    (xs.map (fun x => x / scale)).sum ≤ parent / scale := by
+  suffices (xs.map (fun x => x / scale)).sum ≤ xs.sum / scale from
+    Nat.le_trans this ((Nat.le_div_iff_mul_le hs).mpr
+      (Nat.le_trans (Nat.div_mul_le_self _ _) covers))
+  clear covers
+  induction xs with
+  | nil => simp
+  | cons a xs ih =>
+    simp only [List.map_cons, List.sum_cons]
+    exact Nat.le_trans (Nat.add_le_add_left ih _) (twoWayFloor a xs.sum scale hs)
+
+/-- The physical child buckets can have distinct capacities and rates.
+    For every interval, their admitted sum is dominated by the parent. -/
+theorem compiledEnvelope (charges caps rates : List Nat) (cap rate dt : Nat)
+    (safe : charges.sum ≤ caps.sum + rates.sum * dt)
+    (hc : caps.sum ≤ cap) (hr : rates.sum ≤ rate) :
+    charges.sum ≤ cap + rate * dt :=
+  Nat.le_trans safe (Nat.add_le_add hc (Nat.mul_le_mul_right dt hr))
+
+#print axioms timestampOrder
+#print axioms retryMinimal
+#print axioms compiledFloors
+#print axioms compiledEnvelope
+
 #print axioms stepConservation
 #print axioms stepCap
 #print axioms runConservation
@@ -381,6 +473,7 @@ theorem proportionalDeficit (counts : List Nat) (burst : Nat)
 #print axioms parentCanAdmitRight
 #print axioms transferConservation
 #print axioms transferFits
+#print axioms siblingTopUp
 #print axioms capShrinkConservation
 #print axioms sufficientHeadroom
 #print axioms reserveAllocation
@@ -392,5 +485,8 @@ theorem proportionalDeficit (counts : List Nat) (burst : Nat)
 #print axioms totalMapLe
 #print axioms weightedTotal
 #print axioms proportionalDeficit
+#print axioms ceilingAnchor
+#print axioms fullOwnerExchange
+#print axioms grantResetFloor
 
 end RatebraidFormal

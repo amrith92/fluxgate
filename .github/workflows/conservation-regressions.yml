@@ -1,0 +1,39 @@
+name: Conservation experiments
+on:
+  pull_request:
+    paths:
+      - 'core/**'
+      - 'api/**'
+      - 'benchmarks/**'
+      - 'build.gradle'
+      - '.github/workflows/conservation-regressions.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  replays-and-jmh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v3
+      - name: Compare legacy and conservation on the same runner
+        run: bash benchmarks/run-conservation-regressions.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: conservation-evidence
+          path: |
+            core/build/reports/conservation/*.csv
+            core/build/reports/traffic-shapes/*.csv
+            core/build/reports/admission-lanes/*.csv
+            core/build/reports/local-escrow/*.csv
+            core/build/reports/local-escrow-holdout/*.csv
+            benchmarks/build/conservation/*.json
+          if-no-files-found: warn

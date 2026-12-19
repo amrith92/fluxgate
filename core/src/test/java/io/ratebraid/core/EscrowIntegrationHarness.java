@@ -200,8 +200,15 @@ public final class EscrowIntegrationHarness {
     }
 
     static void concurrentMixed() throws Exception {
+        concurrentMixed(false, false);
+        concurrentMixed(true, false);
+        concurrentMixed(false, true);
+    }
+
+    private static void concurrentMixed(boolean gated, boolean incremental) throws Exception {
         var clock = new AtomicLong();
-        var gate = builder(clock).build();
+        var config = builder(clock);
+        var gate = (incremental ? config.withIncrementalEscrow(4) : gated ? config.withGatedEscrow(4) : config).build();
         var root = gate.bindPinned(new LimitPolicy("concurrent-root", 64, 64, 60), 1);
         var key = gate.bind(new LimitPolicy("concurrent-key", 8, 8, 60));
         clock.set(SECOND);
@@ -327,9 +334,16 @@ public final class EscrowIntegrationHarness {
     }
 
     static void mixedLaneReserves() {
+        mixedLaneReserves(false, false);
+        mixedLaneReserves(true, false);
+        mixedLaneReserves(false, true);
+    }
+
+    private static void mixedLaneReserves(boolean gated, boolean incremental) {
         var clock = new AtomicLong();
-        var gate = RatebraidLimiter.builder().withLocalEscrow(4, 16, true)
-                .withEmptyStart(true).withEscrowClock(clock::get).build();
+        var builder = RatebraidLimiter.builder().withEmptyStart(true).withEscrowClock(clock::get);
+        var gate = (incremental ? builder.withIncrementalEscrow(4)
+                : gated ? builder.withGatedEscrow(4) : builder.withLocalEscrow(4, 16, true)).build();
         var root = new AdmissionLanes.Lane(new LimitPolicy("lane-root", 64, 64, 60), 1);
         var protectedLane = new AdmissionLanes.Lane(new LimitPolicy("lane-protected", 32, 32, 60), 1);
         var open = new AdmissionLanes.Lane(new LimitPolicy("lane-open", 16, 16, 60), 1);

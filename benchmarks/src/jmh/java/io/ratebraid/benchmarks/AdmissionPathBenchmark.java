@@ -43,7 +43,12 @@ public class AdmissionPathBenchmark {
 
     @Setup(Level.Trial)
     public void setup() {
-        limiter = RatebraidLimiter.builder().withShardCapacity(65_536).build();
+        String engine = System.getProperty("ratebraid.benchmark.engine", "legacy");
+        var builder = RatebraidLimiter.builder().withShardCapacity(65_536);
+        if (!engine.equals("legacy")) {
+            builder.withConservationLedger();
+        }
+        limiter = builder.build();
         route = new LimitPolicy("route", 10_000_000, 100_000_000, 60);
         account = new LimitPolicy("account", 10_000_000, 100_000_000, 60);
         var perAccount = new LimitPolicy("account", 10_000_000, 100_000_000, 60,
@@ -61,11 +66,13 @@ public class AdmissionPathBenchmark {
                 .bindPinned(new LimitPolicy("spin-hot", 10_000_000, 100_000_000, 60), 42L);
         accountBudget = limiter.bind(account);
         disabledBudget = limiter.bind(new LimitPolicy("disabled", 0, 0, 60));
-        lanes = new AdmissionLanes(limiter,
-                lane("lane-root", 10_000_000, 100_000_000),
-                lane("lane-protected", 6_000_000, 60_000_000),
-                lane("lane-open", 2_000_000, 20_000_000),
-                lane("lane-excess", 2_000_000, 20_000_000));
+        var parent = lane("lane-root", 10_000_000, 100_000_000);
+        var reserved = lane("lane-protected", 6_000_000, 60_000_000);
+        var open = lane("lane-open", 2_000_000, 20_000_000);
+        var excess = lane("lane-excess", 2_000_000, 20_000_000);
+        lanes = engine.equals("elided")
+                ? AdmissionLanes.partitioned(limiter, parent, reserved, open, excess)
+                : new AdmissionLanes(limiter, parent, reserved, open, excess);
     }
 
     private static AdmissionLanes.Lane lane(String id, double rate, double burst) {

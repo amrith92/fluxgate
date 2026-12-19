@@ -11,8 +11,15 @@ final class ScopedPolicyMatcher implements PolicyMatcher {
 
     private final Predicate<PolicyContext> predicate;
     private final List<KeyDimension> dimensions;
+    private final BudgetElimination.Coverage coverage;
 
     ScopedPolicyMatcher(Predicate<PolicyContext> predicate, List<KeyDimension> dimensions) {
+        this(predicate, dimensions, null);
+    }
+
+    ScopedPolicyMatcher(Predicate<PolicyContext> predicate, List<KeyDimension> dimensions,
+                        BudgetElimination.Coverage coverage) {
+        this.coverage = coverage;
         this.predicate = Objects.requireNonNull(predicate);
         this.dimensions = List.copyOf(dimensions);
         if (dimensions.isEmpty() || dimensions.size() > 16
@@ -25,6 +32,10 @@ final class ScopedPolicyMatcher implements PolicyMatcher {
     @Override
     public boolean matches(PolicyContext context) {
         return predicate.test(context);
+    }
+
+    BudgetElimination.Coverage coverage() {
+        return coverage;
     }
 
     List<KeyDimension> dimensions() {

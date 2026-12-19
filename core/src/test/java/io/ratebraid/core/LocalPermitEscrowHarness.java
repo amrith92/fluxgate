@@ -158,10 +158,11 @@ public final class LocalPermitEscrowHarness {
         long accepted = 0;
         for (boolean adaptive : new boolean[]{false, true}) {
             for (int shards : new int[]{1, 3, 8, 64}) {
-                for (int chunk : new int[]{0, 8}) {
+                for (int chunk : adaptive ? new int[]{0, 8, 16} : new int[]{0, 8}) {
                     var clock = new AtomicLong();
                     var defs = List.of(budget("a", 1000, 60), budget("b", 317, 13), budget("c", 31, 2));
-                    var pool = new LocalPermitEscrow(shards, chunk, adaptive, defs, clock::get);
+                    var pool = new LocalPermitEscrow(shards, chunk, adaptive, false, false, false,
+                            chunk == 16, defs, clock::get);
                     var plans = new LocalPermitEscrow.Composition[]{pool.compose("a"), pool.compose("a", "b"),
                         pool.compose("a", "c"), pool.compose("b", "c"), pool.compose("a", "b", "c")};
                     int[][] charged = {{0}, {0, 1}, {0, 2}, {1, 2}, {0, 1, 2}};
@@ -187,14 +188,18 @@ public final class LocalPermitEscrowHarness {
     }
 
     static void concurrentPhases() throws Exception {
-        concurrentPhases(false);
-        concurrentPhases(true);
+        concurrentPhases(false, false, false);
+        concurrentPhases(true, false, false);
+        concurrentPhases(true, true, false);
+        concurrentPhases(true, false, true);
     }
 
-    private static void concurrentPhases(boolean adaptive) throws Exception {
+    private static void concurrentPhases(boolean adaptive, boolean gated, boolean incremental) throws Exception {
         var clock = new AtomicLong();
         var defs = List.of(budget("root", 128, 32), budget("a", 64, 16), budget("b", 64, 16));
-        var pool = new LocalPermitEscrow(8, 3, adaptive, defs, clock::get);
+        var pool = gated || incremental
+                ? new LocalPermitEscrow(8, 16, true, false, false, gated, incremental, defs, clock::get)
+                : new LocalPermitEscrow(8, 3, adaptive, defs, clock::get);
         var a = pool.compose("root", "a");
         var b = pool.compose("root", "b");
         var oracle = new Oracle(defs);

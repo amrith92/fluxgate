@@ -1,12 +1,16 @@
 package io.ratebraid.core.policy;
 
+import io.ratebraid.core.AdmissionLanes;
 import io.ratebraid.core.RatebraidLimiter;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 import javax.crypto.Mac;
 
 /**
@@ -77,15 +81,55 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
 
     /** Compile per-policy handles and invariant HMAC bytes once, without changing matching semantics. */
     public AdmissionPlan admissionPlan(RatebraidLimiter limiter, KeyHasher hasher) {
-        return new AdmissionPlan(limiter, hasher, policies);
+        return new AdmissionPlan(limiter, hasher, policies, Set.of());
+    }
+
+    /**
+     * Compile on a fresh limiter built with {@code withPolicies(List.of())}.
+     * Do not pre-register this policy set. With a
+     * static conservation ledger and no escrow, reserve provably redundant YAML
+     * aggregates as virtual IDs. Unsupported modes keep all physical budgets.
+     * The full logical policy list, evaluation and bindings remain unchanged.
+     * Use sessions from this plan for admission. Replaying logical bindings
+     * against a virtual ID is rejected.
+     */
+    public AdmissionPlan optimizedAdmissionPlan(RatebraidLimiter limiter, KeyHasher hasher) {
+        var certificate = new Certificate(policies, hasher, limiter.supportsBudgetElimination());
+        limiter.installCompiledPolicies(certificate);
+        var eliminated = certificate.groups.keySet().stream().map(LimitPolicy::id)
+                .collect(Collectors.toUnmodifiableSet());
+        return new AdmissionPlan(limiter, hasher, certificate.physical, eliminated);
+    }
+
+    /** Only the compiler can construct a coverage certificate. */
+    public static final class Certificate {
+        private final List<LimitPolicy> physical;
+        private final Map<LimitPolicy, List<AdmissionLanes.Lane>> groups;
+
+        private Certificate(List<LimitPolicy> policies, KeyHasher hasher, boolean enabled) {
+            groups = enabled ? Map.copyOf(BudgetElimination.prove(policies, hasher)) : Map.of();
+            var virtual = groups.keySet().stream().map(LimitPolicy::id).collect(Collectors.toSet());
+            physical = policies.stream().filter(p -> !virtual.contains(p.id())).toList();
+        }
+
+        public List<LimitPolicy> physical() {
+            return physical;
+        }
+
+        public Map<LimitPolicy, List<AdmissionLanes.Lane>> groups() {
+            return groups;
+        }
     }
 
     public static final class AdmissionPlan {
         private final RatebraidLimiter limiter;
         private final KeyHasher hasher;
         private final Entry[] entries;
+        private final Set<String> eliminatedPolicyIds;
 
-        private AdmissionPlan(RatebraidLimiter limiter, KeyHasher hasher, List<LimitPolicy> policies) {
+        private AdmissionPlan(RatebraidLimiter limiter, KeyHasher hasher, List<LimitPolicy> policies,
+                              Set<String> eliminatedPolicyIds) {
+            this.eliminatedPolicyIds = eliminatedPolicyIds;
             this.limiter = limiter;
             this.hasher = hasher;
             this.entries = new Entry[policies.size()];
@@ -98,6 +142,11 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
                     entry.budget = limiter.bindPinned(entry.policy, entry.aggregate);
                 }
             }
+        }
+
+        /** Immutable set of logical aggregates with no physical debit in this plan. */
+        public Set<String> eliminatedPolicyIds() {
+            return eliminatedPolicyIds;
         }
 
         public AdmissionSession newSession() {

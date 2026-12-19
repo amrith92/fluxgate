@@ -150,3 +150,12 @@ replay; production telemetry cannot know ground-truth attacker labels.
 
 For evidence see [traffic replay](TRAFFIC_SHAPES.md), [allocation-aware admission](ALLOCATION_AWARE_ADMISSION.md)
 and [contended admission](CONTENDED_ADMISSION.md). Benchmark results are not deployment SLOs.
+
+### Experimental incremental escrow
+
+`withIncrementalEscrow(workers)` limits ordinary reclaim to the
+borrower and one peer at a time. Slow requests still serialize. Keep
+adaptive-16 as the comparison baseline and measure borrower latency
+separately from unrelated local admissions. See
+[incremental reconciliation](SYNCHRONIZATION.md#incremental-reconciliation)
+for the measured work and the remaining pool-wide operations.

@@ -12,7 +12,8 @@ final class PrimitiveHotCache {
 
     private final long[] keys;
     private final long[] touched;
-    private final double[] tats;
+    private final long[] tats;
+    private final int[] residues;
     private final int sets;
     private final int setMask;
     private int lastSlot = -1;
@@ -22,10 +23,11 @@ final class PrimitiveHotCache {
     private final long frequencySalt = ThreadLocalRandom.current().nextLong();
     private long tick;
 
-    PrimitiveHotCache(int capacity) {
+    PrimitiveHotCache(int capacity, boolean fractional) {
         keys = new long[capacity];
         touched = new long[capacity];
-        tats = new double[capacity];
+        tats = new long[capacity];
+        residues = fractional ? new int[capacity] : null;
         sets = (capacity + 3) / 4;
         setMask = (sets & (sets - 1)) == 0 ? sets - 1 : -1;
         int frequencySize = Integer.highestOneBit(Math.max(16, Math.min(1024, capacity)));
@@ -48,7 +50,15 @@ final class PrimitiveHotCache {
     }
 
     double tat(int slot) {
+        return Double.longBitsToDouble(tats[slot]);
+    }
+
+    long fixedTat(int slot) {
         return tats[slot];
+    }
+
+    int residue(int slot) {
+        return residues == null ? 0 : residues[slot];
     }
 
     void touch(int slot) {
@@ -75,6 +85,10 @@ final class PrimitiveHotCache {
     }
 
     int insert(long key, double tat) {
+        return insertFixed(key, Double.doubleToRawLongBits(tat), 0);
+    }
+
+    int insertFixed(long key, long tat, int residue) {
         int start = setStart(key);
         int stop = Math.min(start + 4, keys.length);
         int victim = start;
@@ -89,14 +103,24 @@ final class PrimitiveHotCache {
         }
         keys[victim] = key;
         tats[victim] = tat;
+        if (residues != null) {
+            residues[victim] = residue;
+        }
         touch(victim);
         return victim;
     }
 
     void commit(int slot, long key, double tat) {
+        commitFixed(slot, key, Double.doubleToRawLongBits(tat), 0);
+    }
+
+    void commitFixed(int slot, long key, long tat, int residue) {
         // Another target in the same transaction may have evicted this slot.
         if (slot >= 0 && touched[slot] != 0 && keys[slot] == key) {
             tats[slot] = tat;
+            if (residues != null) {
+                residues[slot] = residue;
+            }
         }
     }
 

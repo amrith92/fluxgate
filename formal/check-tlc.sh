@@ -28,3 +28,9 @@ run Escrow Escrow success
 run Composition CompositionBroken AtomicDecision
 run Escrow EscrowBrokenTransfer LocalConservation
 run Escrow EscrowBrokenIsolation RegionalEntitlement
+run EscrowGate EscrowGate success
+run EscrowGate EscrowGateBrokenDrain Conservation
+run EscrowGate EscrowGateBrokenPublish Conservation
+run Incremental Incremental success
+run Incremental IncrementalBrokenDrain Conservation
+run Incremental IncrementalBrokenRefund Conservation

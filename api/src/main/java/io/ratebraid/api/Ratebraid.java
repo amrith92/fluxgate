@@ -41,23 +41,42 @@ public final class Ratebraid {
 
         this.policySet = compiled;
         RatebraidLimiter.Builder engineBuilder = RatebraidLimiter.builder()
-                .withPolicySet(compiled)
                 .withShardCapacity(builder.shardCapacity)
                 .withSketch(builder.sketchDepth, builder.sketchWidth)
                 .withRotationPeriod(builder.rotationPeriod)
                 .withEmptyStart(builder.emptyOnStart)
                 .withMaxPolicies(builder.maxPolicies);
+        if (builder.eliminateBudgets) {
+            engineBuilder.withPolicies(List.of());
+        } else {
+            engineBuilder.withPolicySet(compiled);
+        }
         if (builder.leasedQuota) {
             engineBuilder.withLeasedQuotaShare(builder.quotaShare);
         } else {
             engineBuilder.withQuotaShare(builder.quotaShare);
         }
-        if (builder.escrowWorkers > 0) {
+        if (builder.pinnedWaitSpins >= 0) {
+            engineBuilder.withPinnedWaitSpins(builder.pinnedWaitSpins);
+        }
+        if (builder.conservationLedger) {
+            engineBuilder.withConservationLedger();
+        }
+        if (builder.incrementalEscrow) {
+            engineBuilder.withIncrementalEscrow(builder.escrowWorkers);
+        } else if (builder.gatedEscrow) {
+            engineBuilder.withGatedEscrow(builder.escrowWorkers);
+        } else if (builder.coalescedEscrow) {
+            engineBuilder.withCoalescedEscrow(builder.escrowWorkers);
+        } else if (builder.conservationEscrow) {
+            engineBuilder.withConservationEscrow(builder.escrowWorkers);
+        } else if (builder.escrowWorkers > 0) {
             engineBuilder.withLocalEscrow(builder.escrowWorkers, builder.escrowReclaim, builder.adaptiveEscrow,
                     builder.minimumBurstPerWorker);
         }
         this.limiter = engineBuilder.build();
-        this.admissionPlan = compiled.admissionPlan(limiter, hasher);
+        this.admissionPlan = builder.eliminateBudgets
+                ? compiled.optimizedAdmissionPlan(limiter, hasher) : compiled.admissionPlan(limiter, hasher);
     }
 
     public RateLimitResult check(RequestContext ctx) {
@@ -107,6 +126,11 @@ public final class Ratebraid {
         return policySet.evaluate(context);
     }
 
+    /** Logical policies retained for evaluation but absent from the physical plan. */
+    public java.util.Set<String> eliminatedPolicyIds() {
+        return admissionPlan.eliminatedPolicyIds();
+    }
+
     public RatebraidLimiter limiter() {
         return limiter;
     }
@@ -152,6 +176,13 @@ public final class Ratebraid {
         private int escrowWorkers;
         private long escrowReclaim;
         private boolean adaptiveEscrow;
+        private boolean conservationLedger;
+        private boolean eliminateBudgets;
+        private boolean conservationEscrow;
+        private boolean coalescedEscrow;
+        private boolean gatedEscrow;
+        private boolean incrementalEscrow;
+        private int pinnedWaitSpins = -1;
         private long minimumBurstPerWorker = 8;
         private int maxPolicies = 32;
 
@@ -229,6 +260,58 @@ public final class Ratebraid {
             return this;
         }
 
+        /**
+         * Enable exact accounting and compile out proven redundant YAML aggregate budgets.
+         * Dynamic grants, escrow and unproven scopes retain their physical budgets.
+         */
+        public Builder withBudgetElimination() {
+            eliminateBudgets = true;
+            return withConservationLedger();
+        }
+
+        /** Opt in to integer nano-permit accounting. Leased generations start empty. */
+        public Builder withConservationLedger() {
+            conservationLedger = true;
+            return this;
+        }
+
+        /** Override single-budget lock spins, including collapsed plans. Zero selects blocking. */
+        public Builder withPinnedWaitSpins(int spins) {
+            if (spins < 0 || spins > 1024) {
+                throw new IllegalArgumentException("pinned wait spins must be between 0 and 1024");
+            }
+            pinnedWaitSpins = spins;
+            return this;
+        }
+
+        /** Experimental adaptive-16 with one selected donor at a time. */
+        public Builder withIncrementalEscrow(int workers) {
+            withLocalEscrow(workers, 16, true, 8);
+            incrementalEscrow = true;
+            return this;
+        }
+
+        /** Experimental adaptive-16 with one writer gate instead of locking every worker. */
+        public Builder withGatedEscrow(int workers) {
+            withLocalEscrow(workers, 16, true, 8);
+            gatedEscrow = true;
+            return this;
+        }
+
+        /** Experimental adaptive-16 with sibling transfers. Preserves the configured scalar ledger. */
+        public Builder withCoalescedEscrow(int workers) {
+            withLocalEscrow(workers, 16, true, 8);
+            coalescedEscrow = true;
+            return this;
+        }
+
+        /** Experimental count-triggered, one-permit-reserve local escrow. */
+        public Builder withConservationEscrow(int workers) {
+            withLocalEscrow(workers, 0, true, 8);
+            conservationEscrow = true;
+            return withConservationLedger();
+        }
+
         /** Opt-in JVM-local escrow for pinned policy aggregates. */
         public Builder withLocalEscrow(int workers, long reclaimTokens, boolean adaptive) {
             return withLocalEscrow(workers, reclaimTokens, adaptive, 8);
@@ -243,6 +326,10 @@ public final class Ratebraid {
             escrowWorkers = workers;
             escrowReclaim = reclaimTokens;
             adaptiveEscrow = adaptive;
+            conservationEscrow = false;
+            coalescedEscrow = false;
+            gatedEscrow = false;
+            incrementalEscrow = false;
             this.minimumBurstPerWorker = minimumBurstPerWorker;
             return this;
         }
