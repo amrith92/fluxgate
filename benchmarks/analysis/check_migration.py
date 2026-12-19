@@ -67,7 +67,8 @@ def check_pair(key, base, trial):
 
 def check_incremental(key, baseline, candidate):
     check_pair(key, baseline, candidate)
-    fields = ("legit_admitted", "fast", "slow", "denied", "cached_denied",
+    fields = ("legit_admitted", "protected_admitted", "open_admitted", "abuse_admitted",
+              "fast", "slow", "denied", "cached_denied",
               "transferred_nano_permits", "rebalances")
     if any(candidate[f] != baseline[f] for f in fields):
         raise ValueError(f"incremental decisions changed on {key}")
