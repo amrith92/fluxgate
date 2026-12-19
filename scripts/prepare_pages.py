@@ -23,8 +23,12 @@ def page_title(path: Path, text: str) -> str:
 def stage(source: Path, destination: Path) -> None:
     source = source.resolve()
     destination = destination.resolve()
-    if source == destination or source in destination.parents:
-        raise ValueError("destination must not contain or equal the source")
+    if (
+            source == destination
+            or source in destination.parents
+            or destination in source.parents
+    ):
+        raise ValueError("source and destination must not contain each other")
     if not source.is_dir():
         raise FileNotFoundError(source)
 
