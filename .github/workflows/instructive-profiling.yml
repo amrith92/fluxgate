@@ -1,0 +1,69 @@
+name: Instructive profiling smoke
+
+# Native agent runs are isolated from the standard build/release workflow.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/instructive-profiling.yml'
+      - 'benchmarks/run-instructive.sh'
+      - 'benchmarks/analysis/*instructive_listing.py'
+      - 'benchmarks/src/jmh/java/io/ratebraid/benchmarks/InstructiveProfiler.java'
+
+permissions:
+  contents: read
+
+jobs:
+  instruction-profile:
+    name: Record and decode JMH measurement windows (Java 21 / Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Pin the reviewed upstream API and the analysis tool to the same source revision.
+      - uses: actions/checkout@v4
+        with:
+          repository: richardstartin/instructive
+          ref: 95442062c7c30353c77892ab203bae14c9672947
+          path: out/instructive-upstream
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v3
+
+      - name: Test instruction-listing validation
+        run: python3 benchmarks/analysis/test_validate_instructive_listing.py
+
+      - name: Build the pinned native agent and matching CLI
+        working-directory: out/instructive-upstream
+        run: ./gradlew :cli:dist --no-daemon --stacktrace
+
+      - name: Record, decode and verify synthetic admission workloads
+        env:
+          THREADS: '4'
+          WARMUP_ITERATIONS: '2'
+          WARMUP_SECONDS: '2'
+          MEASUREMENT_ITERATIONS: '1'
+          MEASUREMENT_SECONDS: '3'
+        run: |
+          bash benchmarks/run-instructive.sh \
+            out/instructive-upstream/cli/build/instructive \
+            "$RUNNER_TEMP/ratebraid-instructive" \
+            '.*EscrowAdmissionBenchmark\.(pinned|integratedMixed)$'
+          echo "Runner timings are functional profiling evidence only, not a latency regression gate."
+
+      - name: Archive raw measurements and instruction reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: instructive-profiling-smoke
+          path: ${{ runner.temp }}/ratebraid-instructive
+          if-no-files-found: warn
+          retention-days: 14
