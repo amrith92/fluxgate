@@ -5,25 +5,16 @@ with fields: seed, promotionPrecision, meanTierBRelativeError, promoted, topK, h
 
 This lets the driver pick up structured verification results without re-running JMH.
 """
+import argparse
 import re
 import json
 from pathlib import Path
-
-results = Path('benchmarks') / 'results'
-if not results.exists():
-    print('No results directory found:', results)
-    raise SystemExit(1)
-
-out_files = sorted(results.glob('out_*.log'))
-if not out_files:
-    print('No out_*.log files found in', results)
-    raise SystemExit(0)
 
 verify_line_re = re.compile(r'(?:ratebraid|fluxgate)\.benchmark\.verify,.*promotionPrecision=([^,]+),meanTierBRelativeError=([^,]+),promoted=([^,]+),topK=([^\s]+)')
 heap_re = re.compile(r'heapUsedBytes=(\d+)')
 topk_re = re.compile(r'(?:Ratebraid|FluxGate)LimiterBenchmark: top-\d+ ground-truth keys: \{([^}]*)\}')
 
-for out in out_files:
+def parse_verify_log(out):
     text = out.read_text()
     # get seed from log parameters line if possible
     seed_match = re.search(r'Parameters: .*seed = (\d+)', text)
@@ -32,7 +23,10 @@ for out in out_files:
         seed = seed_match.group(1)
     else:
         # fallback to filename
-        seed = out.stem.split('_', 1)[1]
+        seed = out.stem.removeprefix("out_")
+        tagged = re.fullmatch(r"s(\d+)_t\d+_sh\d+_k\d+", seed)
+        if tagged:
+            seed = tagged.group(1)
 
     # find last heap line
     heap_lines = heap_re.findall(text)
@@ -75,7 +69,33 @@ for out in out_files:
         'heapUsedBytes': heap,
         'topKList': topk_list,
     }
-    out_path = results / f'verify_{seed}.json'
-    out_path.write_text(json.dumps(out_json))
-    print('Wrote', out_path)
+    return out_json
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--log", type=Path)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if (args.log is None) != (args.output is None):
+        parser.error("--log and --output must be provided together")
+    if args.log is not None:
+        parsed = parse_verify_log(args.log)
+        if parsed["promotionPrecision"] is None:
+            parser.error("no verification marker in requested log")
+        args.output.write_text(json.dumps(parsed))
+        print("Wrote", args.output)
+        return
+    results = Path("benchmarks") / "results"
+    if not results.exists():
+        parser.error(f"No results directory found: {results}")
+    for out in sorted(results.glob("out_*.log")):
+        parsed = parse_verify_log(out)
+        out_path = results / f"verify_{parsed['seed']}.json"
+        out_path.write_text(json.dumps(parsed))
+        print("Wrote", out_path)
+
+
+if __name__ == "__main__":
+    main()
 

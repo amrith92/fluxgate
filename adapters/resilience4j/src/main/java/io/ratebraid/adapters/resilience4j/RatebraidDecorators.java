@@ -1,10 +1,10 @@
 package io.ratebraid.adapters.resilience4j;
 
+import io.github.resilience4j.core.functions.CheckedRunnable;
+import io.github.resilience4j.core.functions.CheckedSupplier;
 import io.ratebraid.api.Ratebraid;
 import io.ratebraid.core.RatebraidLimiter;
 import io.ratebraid.core.policy.CompiledPolicySet;
-import io.github.resilience4j.core.functions.CheckedRunnable;
-import io.github.resilience4j.core.functions.CheckedSupplier;
 
 import java.util.List;
 import java.util.Objects;

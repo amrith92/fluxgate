@@ -1,7 +1,7 @@
 package io.ratebraid.test;
 
-import io.ratebraid.api.Ratebraid;
 import io.ratebraid.api.RateLimitResult;
+import io.ratebraid.api.Ratebraid;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;

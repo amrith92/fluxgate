@@ -1,16 +1,16 @@
 package io.ratebraid.adapters.resilience4j;
 
+import io.github.resilience4j.bulkhead.Bulkhead;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.retry.Retry;
+import io.github.resilience4j.retry.RetryConfig;
 import io.ratebraid.api.Ratebraid;
 import io.ratebraid.core.RatebraidLimiter;
 import io.ratebraid.core.policy.CompiledPolicySet;
 import io.ratebraid.core.policy.KeyDimension;
 import io.ratebraid.core.policy.LimitPolicy;
 import io.ratebraid.core.policy.PolicyMatcher;
-import io.github.resilience4j.bulkhead.Bulkhead;
-import io.github.resilience4j.circuitbreaker.CircuitBreaker;
-import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
-import io.github.resilience4j.retry.Retry;
-import io.github.resilience4j.retry.RetryConfig;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -184,7 +184,8 @@ class RatebraidDecoratorsTest {
         stage.cancel(false);
         assertTrue(stage.isCancelled());
         assertEquals(1, calls.get());
-        assertThrows(IllegalStateException.class, RatebraidDecorators.decorateCompletionStage(() -> -1L, upstream)::get);
+        assertThrows(IllegalStateException.class,
+                RatebraidDecorators.decorateCompletionStage(() -> -1L, upstream)::get);
     }
 
     @Test
