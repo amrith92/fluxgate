@@ -33,6 +33,19 @@ jobs:
       - name: Run build
         run: ./gradlew build :benchmarks:jmhClasses --continue --stacktrace
 
+      - name: Traffic shape replay (Java 21)
+        if: matrix.java == 21
+        timeout-minutes: 10
+        run: ./gradlew :core:trafficShapeExperiment
+
+      - name: Upload traffic shape evidence
+        if: matrix.java == 21 && success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: traffic-shape-evidence
+          path: core/build/reports/traffic-shapes/traffic-shapes.csv
+          if-no-files-found: error
+
       - name: JMH admission smoke (Java 21)
         if: matrix.java == 21
         timeout-minutes: 15
