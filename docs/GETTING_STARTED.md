@@ -14,7 +14,7 @@ From a checked-out FluxGate revision, using a JDK (not only a JRE):
 ./gradlew :core:publishToMavenLocal :api:publishToMavenLocal :adapters:resilience4j:publishToMavenLocal
 ```
 
-The source build's default version is `0.1.0`; for a reproducible revision use a tag
+The source build's default version is `1.0.0-SNAPSHOT`; for a reproducible revision use a tag
 or pin a commit and set `-PreleaseVersion=<your-version>` on all publishing tasks.
 Install all three libraries together so their published dependency coordinates agree.
 
@@ -26,9 +26,9 @@ repositories {
     mavenCentral()
 }
 dependencies {
-    implementation 'io.fluxgate:fluxgate-api:0.1.0'
+    implementation 'io.github.amrith92:fluxgate-api:1.0.0-SNAPSHOT'
     // Optional; not needed for plain FluxGate:
-    implementation 'io.fluxgate:fluxgate-resilience4j:0.1.0'
+    implementation 'io.github.amrith92:fluxgate-resilience4j:1.0.0-SNAPSHOT'
 }
 ```
 
@@ -36,13 +36,13 @@ Maven consumer:
 
 ```xml
 <dependency>
-  <groupId>io.fluxgate</groupId>
+  <groupId>io.github.amrith92</groupId>
   <artifactId>fluxgate-api</artifactId>
-  <version>0.1.0</version>
+  <version>1.0.0-SNAPSHOT</version>
 </dependency>
 ```
 
-These coordinates refer to **locally published** artifacts, not a claim that the
+These provisional coordinates refer to **locally published** artifacts, not a claim that the
 artifacts are on Maven Central. For deployment, publish the same pinned artifacts
 and POM metadata to your organization's approved Maven repository. GitHub release
 JARs are thin JARs, not standalone distributions: include their runtime

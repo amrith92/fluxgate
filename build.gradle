@@ -3,8 +3,8 @@ import org.gradle.testing.jacoco.tasks.JacocoCoverageVerification
 import org.gradle.testing.jacoco.tasks.JacocoReport
 
 allprojects {
-    group = 'io.fluxgate'
-    version = providers.gradleProperty('releaseVersion').getOrElse('0.1.0')
+    group = providers.gradleProperty('releaseGroup').getOrElse('io.github.amrith92')
+    version = providers.gradleProperty('releaseVersion').getOrElse('1.0.0-SNAPSHOT')
 
     repositories {
         mavenCentral()
@@ -140,16 +140,43 @@ project(':adapters:resilience4j') {
     }
 }
 
-// Install all library modules together, with dependency metadata, from a source checkout.
-// No remote Maven publishing repository or credentials are configured here.
-[project(':core'), project(':api'), project(':adapters:resilience4j')].each { library ->
+project(':adapters:spring-boot-starter') {
+    def bootVersion = providers.gradleProperty('springBootVersion').getOrElse('3.5.16')
+    dependencies {
+        api project(':api')
+        // Keep application framework/version selection with the consuming app.
+        compileOnly platform("org.springframework.boot:spring-boot-dependencies:${bootVersion}")
+        compileOnly 'org.springframework.boot:spring-boot-autoconfigure'
+        compileOnly 'org.springframework:spring-webmvc'
+        compileOnly 'jakarta.servlet:jakarta.servlet-api'
+        annotationProcessor "org.springframework.boot:spring-boot-configuration-processor:${bootVersion}"
+
+        testImplementation platform("org.springframework.boot:spring-boot-dependencies:${bootVersion}")
+        testImplementation 'org.springframework.boot:spring-boot-starter-web'
+        testImplementation 'org.springframework.boot:spring-boot-starter-test'
+        testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    }
+}
+
+// Ordinary local publication needs no credentials. A signed, file-backed Maven
+// repository is used for the Central Portal release bundle; never upload snapshots.
+def libraryProjects = [project(':core'), project(':api'), project(':adapters:resilience4j'),
+                       project(':adapters:spring-boot-starter')]
+def artifactPrefix = providers.gradleProperty('releaseArtifactPrefix').getOrElse('fluxgate')
+def centralRelease = providers.gradleProperty('centralRelease').map { it.toBoolean() }.getOrElse(false)
+
+libraryProjects.each { library ->
     library.apply plugin: 'maven-publish'
     library.java.withSourcesJar()
+    library.java.withJavadocJar()
+    library.tasks.withType(Javadoc).configureEach {
+        options.addStringOption('Xdoclint:none', '-quiet')
+    }
     library.publishing {
         publications {
             mavenJava(MavenPublication) {
                 from library.components.java
-                artifactId = "fluxgate-${library.name}"
+                artifactId = "${artifactPrefix}-${library.name}"
                 pom {
                     name = "FluxGate ${library.name}"
                     description = 'Embedded bounded-state rate limiting for Java'
@@ -160,10 +187,47 @@ project(':adapters:resilience4j') {
                             url = 'https://www.apache.org/licenses/LICENSE-2.0'
                         }
                     }
+                    developers {
+                        developer {
+                            id = 'amrith92'
+                            name = 'Shroff Amrith Nayak'
+                            url = 'https://github.com/amrith92'
+                        }
+                    }
+                    scm {
+                        connection = 'scm:git:https://github.com/amrith92/fluxgate.git'
+                        developerConnection = 'scm:git:ssh://git@github.com/amrith92/fluxgate.git'
+                        url = 'https://github.com/amrith92/fluxgate'
+                    }
                 }
             }
         }
+        repositories {
+            maven {
+                name = 'centralStaging'
+                url = rootProject.layout.buildDirectory.dir('central-staging')
+            }
+        }
     }
+    if (centralRelease) {
+        if (!(library.version.toString() ==~ /[0-9]+\.[0-9]+\.[0-9]+/)) {
+            throw new GradleException('Central release requires a final semantic version')
+        }
+        library.apply plugin: 'signing'
+        def pgpKey = providers.environmentVariable('CENTRAL_GPG_PRIVATE_KEY').orNull
+        def pgpPassphrase = providers.environmentVariable('CENTRAL_GPG_PASSPHRASE').orNull
+        if (!pgpKey) {
+            throw new GradleException('CENTRAL_GPG_PRIVATE_KEY is required')
+        }
+        library.signing {
+            useInMemoryPgpKeys(pgpKey, pgpPassphrase)
+            sign library.publishing.publications.mavenJava
+        }
+    }
+}
+
+tasks.register('stageCentralArtifacts') {
+    dependsOn libraryProjects.collect { it.tasks.named('publishMavenJavaPublicationToCentralStagingRepository') }
 }
 
 project(':examples') {

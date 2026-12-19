@@ -8,7 +8,7 @@ CircuitBreaker or Bulkhead, add those Resilience4j modules at the same version.
 
 ```groovy
 dependencies {
-    implementation 'io.fluxgate:fluxgate-resilience4j:0.1.0'
+    implementation 'io.github.amrith92:fluxgate-resilience4j:1.0.0-SNAPSHOT'
     implementation 'io.github.resilience4j:resilience4j-circuitbreaker:2.3.0'
     implementation 'io.github.resilience4j:resilience4j-retry:2.3.0'
     implementation 'io.github.resilience4j:resilience4j-bulkhead:2.3.0'
