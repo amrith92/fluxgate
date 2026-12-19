@@ -113,3 +113,7 @@ Notes
   JMH options (`-wi`, `-i`, `-f`, `-t`) and JVM flags. Use `-XX:+UnlockDiagnosticVMOptions -XX:+DebugNonSafepoints`
   to get more consistent stack traces/profiling if required.
 
+## Optional instruction profiling
+
+Use the [Instructive integration](../docs/PROFILING.md) to record and decode JMH
+measurement windows without adding a production dependency.
