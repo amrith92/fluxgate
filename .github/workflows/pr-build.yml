@@ -30,6 +30,10 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
 
+      - name: Test historical benchmark verification recovery
+        if: matrix.java == 21
+        run: python3 benchmarks/analysis/test_verify_driver.py
+
       - name: Run build
         run: ./gradlew build :benchmarks:jmhClasses --continue --stacktrace
 

@@ -8,9 +8,10 @@ set -euo pipefail
 #   --seeds S1,S2  : comma-separated seeds (default 123456,234567,345678,456789,567890)
 #   --keyspace N   : override keySpace param for runs (default: 10000)
 #   --help         : show help
+# Set JMH_JAR to use a pinned historical JMH artifact.
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-JAR="${ROOT_DIR}/benchmarks/build/libs/benchmarks-0.1.0-jmh.jar"
+JAR="${JMH_JAR:-}"
 RESULTS_DIR="${ROOT_DIR}/benchmarks/results"
 mkdir -p "$RESULTS_DIR"
 
@@ -34,10 +35,18 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Ensure JMH jar exists
-if [ ! -f "$JAR" ]; then
-  echo "JMH jar not found, building..."
+if [[ -z "$JAR" ]]; then
   (cd "$ROOT_DIR" && ./gradlew :benchmarks:jmhJar -x test)
+  shopt -s nullglob
+  jars=("$ROOT_DIR"/benchmarks/build/libs/*-jmh.jar)
+  shopt -u nullglob
+  if [[ ${#jars[@]} -ne 1 ]]; then
+    echo "Expected one JMH jar; clean old outputs or set JMH_JAR" >&2
+    exit 1
+  fi
+  JAR="${jars[0]}"
 fi
+[[ -f "$JAR" ]] || { echo "JMH jar not found: $JAR" >&2; exit 1; }
 
 # CSV header expanded
 OUT_CSV="$RESULTS_DIR/verify_summary.csv"
@@ -91,10 +100,10 @@ run_benchmark() {
   # Ensure a structured verify JSON exists; if not, try to synthesize from log
   if [ ! -f "$verify_json" ]; then
     # Try parse existing log for verify line
-    if grep -q "ratebraid.benchmark.verify" "$tmp_out" 2>/dev/null; then
-      tail -n 200 "$tmp_out" | grep "ratebraid.benchmark.verify" | tail -n1 > /dev/null 2>&1 || true
-      # reuse existing parse_verify_logs.py behaviour to write verify_json
-      python3 "$ROOT_DIR/benchmarks/analysis/parse_verify_logs.py" || true
+    if grep -Eq "(ratebraid|fluxgate)\.benchmark\.verify," "$tmp_out" 2>/dev/null; then
+      # Recover from this exact run (not a possibly stale file from the same seed).
+      python3 "$ROOT_DIR/benchmarks/analysis/parse_verify_logs.py" \
+        --log "$tmp_out" --output "$verify_json"
     fi
     # if still not present, fallback to seed-level verify file (older runs)
     if [ ! -f "$verify_json" ] && [ -f "$RESULTS_DIR/verify_${seed}.json" ]; then

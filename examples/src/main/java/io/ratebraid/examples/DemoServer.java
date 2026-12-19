@@ -1,7 +1,7 @@
 package io.ratebraid.examples;
 
-import io.ratebraid.api.Ratebraid;
 import io.ratebraid.api.RateLimitResult;
+import io.ratebraid.api.Ratebraid;
 import spark.Service;
 import spark.Spark;
 

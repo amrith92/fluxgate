@@ -1,15 +1,15 @@
 package io.ratebraid.examples;
 
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.retry.Retry;
+import io.github.resilience4j.retry.RetryConfig;
 import io.ratebraid.adapters.resilience4j.RatebraidDecorators;
 import io.ratebraid.adapters.resilience4j.RatebraidRejectedException;
 import io.ratebraid.api.Ratebraid;
 import io.ratebraid.core.policy.KeyDimension;
 import io.ratebraid.core.policy.LimitPolicy;
 import io.ratebraid.core.policy.PolicyMatcher;
-import io.github.resilience4j.circuitbreaker.CircuitBreaker;
-import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
-import io.github.resilience4j.retry.Retry;
-import io.github.resilience4j.retry.RetryConfig;
 
 import java.util.List;
 import java.util.Map;

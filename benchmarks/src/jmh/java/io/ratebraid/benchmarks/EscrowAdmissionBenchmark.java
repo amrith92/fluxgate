@@ -1,7 +1,7 @@
 package io.ratebraid.benchmarks;
 
-import io.ratebraid.core.RatebraidLimiter;
 import io.ratebraid.core.LocalPermitEscrow;
+import io.ratebraid.core.RatebraidLimiter;
 import io.ratebraid.core.policy.LimitPolicy;
 import org.openjdk.jmh.annotations.AuxCounters;
 import org.openjdk.jmh.annotations.Benchmark;
