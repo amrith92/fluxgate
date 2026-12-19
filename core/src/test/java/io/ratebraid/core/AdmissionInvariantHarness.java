@@ -253,13 +253,14 @@ public final class AdmissionInvariantHarness {
     }
 
     private static void staticPlanAndRestart() {
-        var plan = StaticQuotaPlan.weighted(Map.of("kr-1", 5L, "tw-1", 3L, "kr-2", 2L));
+        var plan = StaticQuotaPlan.weighted(Map.of(
+                "asia-south1-node-1", 5L, "asia-south2-node-1", 3L, "asia-south1-node-2", 2L));
         BigDecimal sum = plan.shares().values().stream().map(BigDecimal::new)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         check(sum.compareTo(BigDecimal.ONE) <= 0, "floating point shares conserve capacity");
         var policy = new LimitPolicy("restart", 10, 10, 60);
         for (int restart = 0; restart < 10; restart++) {
-            var gate = RatebraidLimiter.builder().withStaticQuotaPlan(plan, "kr-1")
+            var gate = RatebraidLimiter.builder().withStaticQuotaPlan(plan, "asia-south1-node-1")
                     .withShardCapacity(16).withSketch(2, 32).build();
             // No fresh burst on a restarted process, regardless of observed request volume.
             for (int i = 0; i < 100; i++) {
@@ -270,7 +271,7 @@ public final class AdmissionInvariantHarness {
             check(gate.check(1, policy, 200_000_000L).allowed(), "one permit refills");
             check(!gate.check(1, policy, 200_000_000L).allowed(), "no excess refill");
         }
-        var lazy = RatebraidLimiter.builder().withStaticQuotaPlan(plan, "kr-1")
+        var lazy = RatebraidLimiter.builder().withStaticQuotaPlan(plan, "asia-south1-node-1")
                 .withShardCapacity(128).withSketch(4, 4096).build();
         check(!lazy.check(1, policy, 0).allowed(), "cold epoch starts empty");
         var secondPolicy = new LimitPolicy("lazy-policy", 10, 10, 60);

@@ -120,11 +120,11 @@ Default operation needs no service. For fixed membership, add:
 
 ```yaml
 ratebraid:
-  member-id: kr-0
+  member-id: asia-south1-node-0
   member-weights:
-    kr-0: 3
-    kr-1: 3
-    tw-0: 4
+    asia-south1-node-0: 3
+    asia-south1-node-1: 3
+    asia-south2-node-0: 4
 ```
 
 All live processes must use the same weights and unique member IDs. Empty start
