@@ -161,6 +161,16 @@ unverified client header. An additional shared budget with a smaller capacity
 can still starve verified requests, and an attacker who qualifies as verified can
 consume that class's reserve. Idle capacity is not automatically lent across classes.
 
+## Low-allocation integrations
+
+The regular facade uses a compiled admission plan and reuses request scratch.
+Use `checkNanos(context)` to avoid allocating a denial result (zero means allowed;
+positive values specify retry nanoseconds). A worker-owned admission session
+can reuse scratch across requests. Trusted integrations with precomputed canonical
+budget keys can bind budgets once and transactionally check a reusable batch.
+See [allocation-aware admission](docs/PERFORMANCE_PLAN.md) for the ownership contract,
+trade-offs, and benchmark procedure.
+
 ## Building
 
 ```sh

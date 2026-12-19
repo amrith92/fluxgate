@@ -44,11 +44,19 @@ jobs:
           java -jar "$JAR" '.*AdmissionPathBenchmark.*' -bm avgt -tu ns -f 1 -wi 2 -i 3 -w 1s -r 1s -t 1 -prof gc -rf json -rff benchmarks/build/admission-smoke/single-thread.json
           # Re-run equivalent workloads from the pinned hardening baseline on the
           # same runner; the extra candidate benchmarks exercise the new API.
-          git worktree add --detach /tmp/fluxgate-perf-baseline c2da2e31059500d33173b12657953b57b5d09b45
-          (cd /tmp/fluxgate-perf-baseline && ./gradlew :benchmarks:jmhJar)
-          BASE_JAR=$(find /tmp/fluxgate-perf-baseline/benchmarks/build/libs -name '*-jmh.jar' -print -quit)
-          test -n "$BASE_JAR"
-          java -jar "$BASE_JAR" '.*AdmissionPathBenchmark\.(hot|unique|composite|facade)$' -bm avgt -tu ns -f 1 -wi 2 -i 3 -w 1s -r 1s -t 1 -prof gc -rf json -rff benchmarks/build/admission-smoke/baseline-single-thread.json
+          BASE_SHA=c2da2e31059500d33173b12657953b57b5d09b45
+          if git cat-file -e "$BASE_SHA^{commit}"; then
+            git worktree add --detach /tmp/fluxgate-perf-baseline "$BASE_SHA"
+            (cd /tmp/fluxgate-perf-baseline && ./gradlew :benchmarks:jmhJar)
+            BASE_JAR=$(find /tmp/fluxgate-perf-baseline/benchmarks/build/libs -name '*-jmh.jar' -print -quit)
+            test -n "$BASE_JAR"
+            java -jar "$BASE_JAR" '.*AdmissionPathBenchmark\.(hot|unique|composite|facade)$' -bm avgt -tu ns -f 1 -wi 2 -i 3 -w 1s -r 1s -t 1 -prof gc -rf json -rff benchmarks/build/admission-smoke/baseline-single-thread.json
+          elif [ "${GITHUB_HEAD_REF:-}" = "perf/primitive-admission" ]; then
+            echo "Required comparison baseline unavailable"
+            exit 1
+          else
+            echo "Pinned historical comparison baseline unavailable; running candidate only"
+          fi
           java -jar "$JAR" '.*AdmissionPathBenchmark.*' -bm thrpt -tu s -f 1 -wi 1 -i 2 -w 1s -r 1s -t 4 -prof gc -rf json -rff benchmarks/build/admission-smoke/throughput.json
           java -jar "$JAR" '.*AdmissionPathBenchmark.*' -bm sample -tu us -f 1 -wi 1 -i 2 -w 1s -r 1s -t 4 -rf json -rff benchmarks/build/admission-smoke/latency.json
 

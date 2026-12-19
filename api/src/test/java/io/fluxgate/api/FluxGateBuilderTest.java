@@ -115,7 +115,7 @@ class FluxGateBuilderTest {
 
     @Test
     void primitiveAndReusableSessionShareTheSameLedger() {
-        var gate = FluxGate.builder().withPolicies(List.of(new LimitPolicy("shared", 1, 2, 60)))
+        var gate = FluxGate.builder().withPolicies(List.of(new LimitPolicy("shared", 0.001, 2, 60)))
                 .withSecret("test").build();
         var session = gate.newAdmissionSession();
         var context = new PolicyContext("192.0.2.1", "/", Map.of());
