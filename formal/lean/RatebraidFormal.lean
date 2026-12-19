@@ -368,6 +368,26 @@ theorem ceilingAnchor (q r unit scale : Nat) (hr : r < scale) :
   · simp only [if_neg h, Nat.add_mul, Nat.one_mul]
     omega
 
+/-- A full donor of cap d exchanges its allocation with a smaller borrower
+    of cap b and current balance c. Move exactly d-b credit. The donor
+    ends full under b, the borrower's new balance fits d, and totals hold. -/
+theorem fullOwnerExchange (d b c donorRate borrowerRate : Nat)
+    (ordered : b ≤ d) (fits : c ≤ b) :
+    d - (d - b) = b ∧ c + (d - b) ≤ d ∧
+    (d - (d - b)) + (c + (d - b)) = d + c ∧
+    b + d = d + b ∧ borrowerRate + donorRate = donorRate + borrowerRate := by
+  omega
+
+/-- At grant replacement the virtual origin can be moved to dominate
+    all old cells (including one quantum of ceiling slack). Every cold
+    recovery starts at exactly the new empty floor, even for a shrink. -/
+theorem grantResetFloor (clock oldCap newCap cell : Nat)
+    (bounded : cell ≤ clock + oldCap + 1) :
+    let origin := clock + (oldCap + 1 - newCap)
+    max cell (origin + newCap) = origin + newCap := by
+  dsimp
+  omega
+
 #print axioms stepConservation
 #print axioms stepCap
 #print axioms runConservation
@@ -405,5 +425,7 @@ theorem ceilingAnchor (q r unit scale : Nat) (hr : r < scale) :
 #print axioms weightedTotal
 #print axioms proportionalDeficit
 #print axioms ceilingAnchor
+#print axioms fullOwnerExchange
+#print axioms grantResetFloor
 
 end RatebraidFormal

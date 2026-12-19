@@ -30,3 +30,16 @@ candidate run, before the final defensive batch-validation refactor;
 `jmh-summary.csv` is the final candidate run. The untouched base is the
 same run in both summaries. The wide variance between runs is itself an
 adverse result: do not infer a reliable p99 improvement from either alone.
+
+## Exchange follow-up
+
+`escrow-exchange.csv` reruns all original shapes on the revised controller.
+`migration-initial.csv` and `migration.csv` use identical held-out synthetic
+traces with the old and new LocalPermitEscrow classes. To reproduce the
+initial CSV, use the updated LocalEscrowExperiment driver with the
+LocalPermitEscrow source from commit 094491b7b2936fc18a2b66ee888b154bde3a83a6.
+The old driver output with this substitution matched `escrow.csv` byte
+for byte. Run `python3 benchmarks/analysis/check_migration.py
+benchmarks/analysis/conservation-evidence/migration.csv` from the repository
+root to reproduce the paired summary. Each row represents a single 20 s
+trace. No extra traffic is introduced by migration.

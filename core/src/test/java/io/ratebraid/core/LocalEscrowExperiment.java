@@ -9,7 +9,8 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Synthetic in-process traffic; no external target. Compare identical offered events. */
 public final class LocalEscrowExperiment {
-    private static final int WORKERS = 4;
+    private final int workers;
+    private final int periodMs;
     private static final int DURATION_MS = 20_000;
     private static final int[] RECLAIM = {0, 4, 16, 1000, 1016};
     private static final List<LocalPermitEscrow.Budget> BUDGETS = List.of(
@@ -17,7 +18,9 @@ public final class LocalEscrowExperiment {
             new LocalPermitEscrow.Budget("protected", 300, 60),
             new LocalPermitEscrow.Budget("open", 100, 20));
 
-    private LocalEscrowExperiment() {
+    private LocalEscrowExperiment(int workers, int periodMs) {
+        this.workers = workers;
+        this.periodMs = periodMs;
     }
 
     private enum Shape { BALANCED, SKEWED, MIGRATING, SPIKY, OPEN_FLOOD, INDISTINGUISHABLE }
@@ -25,14 +28,14 @@ public final class LocalEscrowExperiment {
     private record Event(long nanos, int worker, boolean legit, boolean eligible) {
     }
 
-    private static List<Event> trace(Shape shape, long seed) {
+    private List<Event> trace(Shape shape, long seed) {
         var random = new Random(seed);
         var events = new ArrayList<Event>();
         var tick = new ArrayList<Event>();
         for (int ms = 0; ms < DURATION_MS; ms++) {
             long now = ms * 1_000_000L;
             boolean spike = shape == Shape.SPIKY && ms % 2000 < 200;
-            int hot = shape == Shape.MIGRATING ? ms / 2500 % WORKERS : 0;
+            int hot = shape == Shape.MIGRATING ? ms / periodMs % workers : 0;
             // 200/s eligible + 50/s open legitimate; spiky periods add 300/s legitimate.
             if (random.nextDouble() < (spike ? 0.5 : 0.2)) {
                 tick.add(new Event(now, worker(shape, random, hot), true, true));
@@ -54,21 +57,21 @@ public final class LocalEscrowExperiment {
         return events;
     }
 
-    private static int worker(Shape shape, Random random, int hot) {
+    private int worker(Shape shape, Random random, int hot) {
         if (shape != Shape.BALANCED && random.nextInt(100) < 95) {
             return hot;
         }
-        return random.nextInt(WORKERS);
+        return random.nextInt(workers);
     }
 
-    private static void replay(PrintWriter out, Shape shape, long seed, List<Event> trace, int mode) {
+    private void replay(PrintWriter out, Shape shape, long seed, List<Event> trace, int mode) {
         // Negative modes are shared/fixed; >= 1000 selects adaptive ownership; 2000 conservation.
         var clock = new AtomicLong();
-        LocalPermitEscrow[] pools = new LocalPermitEscrow[mode == -2 ? WORKERS : 1];
+        LocalPermitEscrow[] pools = new LocalPermitEscrow[mode == -2 ? workers : 1];
         var localDefs = BUDGETS.stream().map(b -> new LocalPermitEscrow.Budget(
-                b.id(), b.permitsPerSecond() / WORKERS, b.burst() / WORKERS)).toList();
+                b.id(), b.permitsPerSecond() / workers, b.burst() / workers)).toList();
         for (int i = 0; i < pools.length; i++) {
-            pools[i] = new LocalPermitEscrow(mode < 0 ? 1 : WORKERS, Math.max(mode % 1000, 0),
+            pools[i] = new LocalPermitEscrow(mode < 0 ? 1 : workers, Math.max(mode % 1000, 0),
                     mode >= 1000, mode == 2000, mode == -2 ? localDefs : BUDGETS, clock::get);
         }
         var eligible = new LocalPermitEscrow.Composition[pools.length];
@@ -147,10 +150,37 @@ public final class LocalEscrowExperiment {
     }
 
     public static void main(String[] args) throws Exception {
-        try (var out = new PrintWriter(args[0])) {
-            out.println("shape,seed,mode,legit,legit_admitted,protected,protected_admitted,"
-                    + "open,open_admitted,abuse,abuse_admitted,fast,slow,denied,cached_denied,"
-                    + "transferred_nano_permits,rebalances");
+        String columns = "shape,seed,mode,legit,legit_admitted,protected,protected_admitted,"
+                + "open,open_admitted,abuse,abuse_admitted,fast,slow,denied,cached_denied,"
+                + "transferred_nano_permits,rebalances";
+        if (args.length == 2) {
+            migrationMatrix(args[1], columns);
+        }
+        new LocalEscrowExperiment(4, 2500).standardReplay(args[0], columns);
+    }
+
+    private static void migrationMatrix(String path, String columns) throws Exception {
+        try (var out = new PrintWriter(path)) {
+            out.println("workers,period_ms," + columns);
+            for (int n : new int[]{2, 4, 8}) {
+                for (int period : new int[]{50, 250, 2500, 10000}) {
+                    var experiment = new LocalEscrowExperiment(n, period);
+                    for (long seed : new long[]{104729, 130363, 155921, 180749, 205019}) {
+                        var trace = experiment.trace(Shape.MIGRATING, seed);
+                        for (int mode : new int[]{1016, 2000}) {
+                            out.printf("%d,%d,", n, period);
+                            experiment.replay(out, Shape.MIGRATING, seed, trace, mode);
+                        }
+                    }
+                }
+            }
+            LocalPermitEscrowHarness.require(!out.checkError(), "migration report write failed");
+        }
+    }
+
+    private void standardReplay(String path, String columns) throws Exception {
+        try (var out = new PrintWriter(path)) {
+            out.println(columns);
             long offered = 0;
             for (Shape shape : Shape.values()) {
                 for (long seed : new long[]{93217, 17971, 41729}) {
@@ -164,6 +194,7 @@ public final class LocalEscrowExperiment {
                     offered += trace.size() * (3 + RECLAIM.length);
                 }
             }
+            LocalPermitEscrowHarness.require(!out.checkError(), "escrow report write failed");
             System.out.printf("Local escrow replay: %,d events, %d trials, zero unsafe admissions%n", offered,
                     Shape.values().length * 3 * (3 + RECLAIM.length));
         }

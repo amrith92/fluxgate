@@ -7,6 +7,18 @@ The regional entitlement is still static, or separately authenticated and fenced
 when the optional leased mode is used. Offered regional traffic cannot enlarge
 that entitlement.
 
+## Decision after the migration study
+
+Keep the production defaults. The conservation law is useful for checking
+safety independently of controller policy. It does not predict legitimate
+goodput, CPU cost, or contended latency. The initial JMH comparison had
+one fork per case and even reversed direction on repetition. The hosted
+[initial replay and JMH job](https://github.com/amrith92/ratebraid/actions/runs/50478593005)
+also had a different result. It measured 4.94 µs lane p99 with elision versus
+15.55 µs with the fixed physical parent. That merits further investigation.
+The integrated JMH workloads have ample capacity and seldom need to reclaim,
+so they cannot establish controller responsiveness.
+
 ## Fixed-point admission
 
 `RatebraidLimiter.builder().withConservationLedger()` (also on the API facade)
@@ -19,13 +31,19 @@ Cartesian-product key is required per check.
 
 For a continuous grant, virtual time advances by the floor of
 `(elapsedNs * rateNanoPermitsPerSecond + remainder) / 10^9`; the remainder
-is retained. A debt is anchored at the **ceiling** of virtual time after
+is retained. A keyed debt is anchored at the **ceiling** of virtual time after
 saturation, so previously discarded fractional credit cannot be spent again.
-This is the `ceilingAnchor` Lean lemma. Huge elapsed intervals are capped before
+This is the `ceilingAnchor` Lean lemma. For a keyed stripe that conservative
+rounding can defer the last permit of a simultaneous burst by one quantum.
+A pinned key has an independent clock, so on saturation the implementation
+now discards that clock's fractional residue and preserves the entire burst. Huge elapsed intervals are capped before
 multiplication can overflow; rebasing by a common amount and discarding cold
 cache entries is conservative. A new lease generation discards credit, cached
 debt cannot bypass the generation's empty-start floor, and no previous lease's
-refill can be retroactively credited.
+refill can be retroactively credited. When the new cap is smaller, shifting
+the origin by max(0, oldCap + 1 - newCap) ensures the new empty floor
+dominates every old sketch cell. Otherwise historical debt could suppress
+admission long after the first new permit was earned. See `grantResetFloor`.
 
 Rates below one nano-permit/second round to zero. The fixed-point path may be
 more conservative than the old path, especially at fractional boundary times,
@@ -101,13 +119,74 @@ stationary mismatch bound in the formal model is not a migration bound; it
 does not guarantee legitimate goodput if an adversary and honest request are
 indistinguishable. Eligibility must still come from the application.
 
+### Responding to migration
+
+The proportional controller can assign most capacity to a worker after
+traffic has moved away. On a successful reclaim, all balances are already
+settled under the worker locks. If a below-average borrower has committed
+at least N requests during the sample epoch, it can exchange its cap and rate
+with the largest full, above-average peer. The donor keeps the borrower's
+former cap b in credit and moves d-b to the borrower, where d is the donor's
+old cap. Clear samples and discard fractional residues on the exchanged pair.
+This action runs only on a committed shortage. The Lean lemma
+`fullOwnerExchange` proves balance conservation and headroom for this step.
+The TLA+ model permits any conserved repartition, including this exchange.
+The original proportional mismatch bound applies to a proportional
+allocation before exchange. It makes no prediction about the exchanged
+allocation or the time to detect migration.
+
+We tried moving all available surplus toward a borrower on each shortage.
+Balanced slow admissions jumped from 72 to 8,756 in the three original
+traces. We discarded that version. We also screened changes to the sample
+threshold and reserve on those traces. The chosen exchange retains the
+one-permit reserve and uses the worker count as an evidence threshold.
+This threshold is a heuristic. Its safety is independent of the trigger.
+
+On the original migration traces, slow admissions fell from 698 to 169,
+versus 151 for adaptive-16. All three admitted 15,015 legitimate requests.
+The exchange also raised balanced slow admissions from 72 to 77 and spiky
+ones from 269 to 272. Each original shape retained the count controller's
+legitimate admissions, including its loss of 19 versus adaptive-16 on
+indistinguishable traffic.
+
+Five additional seeds, three worker counts (2, 4, 8) and four periods give
+60 paired migration traces. Each policy accepted 301,584 of 301,656 offered
+legitimate events. Slow admissions include only successful global transactions.
+These are standalone local escrow workloads. In the integrated API, the
+eight-permit guard can keep small budgets on the scalar path.
+
+| Hot worker changes every | Adaptive-16 | Count only | With exchange |
+|---|---:|---:|---:|
+| 50 ms | 6,504 | 8,570 | 9,030 |
+| 250 ms | 5,170 | 25,553 | 8,424 |
+| 2.5 s | 1,296 | 3,367 | 1,199 |
+| 10 s | 811 | 806 | 643 |
+| **Total** | **13,781** | **38,296** | **19,296** |
+
+The exchange halved aggregate slow admissions versus count only, yet it
+still required 40% more than adaptive-16. At 50 ms it regressed versus both
+baselines. The relative frequency of these regimes matters. Summing them
+does not estimate production traffic. Keep the controller opt-in.
+
+The revised full replays passed the existing gates. The traffic replay
+reported zero unsafe admissions in 35,337,600 events and the lane replay
+completed 144,820,800 events with no selected-lane or mandatory envelope
+violations. The 144-trial escrow replay passed as well. The 108 local tests
+include coverage for saturation, a shrinking lease, and an unsuccessful
+composition at the exact exchange boundary.
+
 ## Validation and reproduction
 
 Run `bash benchmarks/run-conservation-regressions.sh`. This runs the existing
 full traffic, anonymous lane and escrow replays, then JMH with identical
 workloads on the same JVM, changing only engine selection. The dedicated CI
-workflow uploads raw replay CSV and JMH JSON. The replay assertions are
-unchanged. All timings from local short JMH runs are exploratory, not a
+workflow uploads raw replay CSV and JMH JSON. The original replay assertions remain in force. `check_migration.py`
+also checks every held-out trace for class-level goodput loss against
+the initial count-only implementation and checks aggregate slow admissions.
+The rotating JMH benchmark runs four logical owners on a single driver with
+a deterministic clock. It asserts peer reclaim occurred and checks
+rebalancing on sustained rotations. Use the existing four-thread integrated
+cases to assess contention separately. All timings from local short JMH runs are exploratory, not a
 production performance SLA.
 
 The original core/API unit suite and new refinement tests cover rational
@@ -116,11 +195,11 @@ guards, generation/atomic rejection and concurrent phases. The proof is
 about the mathematical model; the Java-to-model link is a tested refinement,
 not a complete Java operational-semantics proof.
 
-### Local results, December 19, 2026
+### Historical results for the first count-only implementation (094491b)
 
-The [evidence](https://github.com/amrith92/ratebraid/tree/main/benchmarks/analysis/conservation-evidence) includes both
+The evidence in `benchmarks/analysis/conservation-evidence/` includes both
 replay CSVs and a machine-readable JMH summary. All existing scenario checks
-passed. On the candidate:
+passed. On the initial count-only candidate, before the exchange:
 
 * Full traffic-shape replay: 35,337,600 offered events, zero admissions outside
   the exact oracle, every existing 99% reference-fidelity and regional
@@ -187,11 +266,11 @@ count-triggered controller can react slowly to shifting admitted load.
 **Keep all three features opt-in and the controller experimental** until
 longer dedicated-host repetitions and a migration-specific improvement.
 
-Local verification: 105 core/API tests passed from the API module directory; the six new tests
+Initial verification at 094491b covered 105 core/API tests passed from the API module directory; the six new tests
 passed again after the final defensive batch-validation change, 37 audited
 Lean theorems checked with warnings as errors, no new TLA behavior modeled. The parent formal CI TLC job passed; its Lean job
 initially failed before checking proofs because the manifest was missing.
 The generated dependency-free manifest has been committed to the parent branch.
-Gradle adapter builds, Java 17 runtime tests and hosted CI remain to be
-verified. Parent TLA models establish their finite-state invariants, not
-JVM refinement completeness or real-world goodput.
+The original hosted Java builds stopped at Checkstyle. The follow-up
+corrects the reported brace formatting. See the PR checks for current
+Java 17 and Java 21 status.

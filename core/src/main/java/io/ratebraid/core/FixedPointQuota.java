@@ -10,7 +10,8 @@ final class FixedPointQuota {
     static final long ONE = 1_000_000_000L;
     static final long MAX = ONE * ONE;
 
-    record Grant(long rate, long cap, long generation) {}
+    record Grant(long rate, long cap, long generation) {
+    }
 
     static Grant grant(LimitPolicy policy, double share, long generation) {
         BigDecimal fraction = new BigDecimal(share);
@@ -79,5 +80,6 @@ final class FixedPointQuota {
         return base > Long.MAX_VALUE - tail ? Long.MAX_VALUE : Math.max(1L, base + tail);
     }
 
-    private FixedPointQuota() {}
+    private FixedPointQuota() {
+    }
 }

@@ -208,5 +208,10 @@ process are not changed by this formal-specification track.
 See [Conservation refinement (experimental)](CONSERVATION_REFINEMENT.md) for
 the opt-in integer ledger, statically closed parent elision,
 count-triggered local escrow, and same-workload benchmark results.
-The additional `ceilingAnchor` theorem raises the audited Lean declaration count
-from the 36 in the original report to 37. The original TLC results are unchanged.
+The three follow-up lemmas bring the audited Lean count to 39.
+`ceilingAnchor` bounds keyed rounding. `grantResetFloor` gives the virtual
+origin shift for a shrinking grant under a bounded-debt premise.
+`fullOwnerExchange` shows that exchanging caps and rates with a full donor
+preserves total credit and respects the new caps. The TLA+ escrow model
+already permits these conserved rebalances. The same positive models and
+three negative configurations were rerun successfully.

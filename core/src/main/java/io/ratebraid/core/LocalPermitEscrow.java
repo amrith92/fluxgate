@@ -348,6 +348,9 @@ public final class LocalPermitEscrow {
 
     void commitGlobal(int worker, int budget, long now) {
         Shard local = shards[worker];
+        if (conservation && local.credit[budget] < ONE) {
+            exchangeFullOwner(local, budget);
+        }
         long localDebit = Math.min(ONE, local.credit[budget]);
         local.credit[budget] -= localDebit;
         long missing = ONE - localDebit;
@@ -460,6 +463,46 @@ public final class LocalPermitEscrow {
             shards[worker].transferred = saturatingAdd(shards[worker].transferred, moved);
         }
         shards[worker].rebalances = saturatingAdd(shards[worker].rebalances, 1);
+    }
+
+    /**
+     * A migrating hot worker can need capacity well before B observations.
+     * At a successful global commit all balances are settled and locked.
+     * Exchange a below-average allocation with a full above-average peer
+     * after N committed observations on the borrower. The donor retains its
+     * new full cap. Neither the grant nor total integer credit changes.
+     */
+    private void exchangeFullOwner(Shard local, int b) {
+        long average = caps[b] / shards.length;
+        if (local.cap[b] >= average || local.samples[b] < shards.length) {
+            return;
+        }
+        Shard donor = null;
+        for (Shard peer : shards) {
+            if (peer.cap[b] > average && peer.credit[b] == peer.cap[b]
+                    && (donor == null || peer.cap[b] > donor.cap[b])) {
+                donor = peer;
+            }
+        }
+        if (donor == null) {
+            return;
+        }
+        long delta = donor.cap[b] - local.cap[b];
+        long donorRate = donor.rateWhole[b] * ONE + donor.rateFraction[b];
+        setRate(donor, b, local.rateWhole[b] * ONE + local.rateFraction[b]);
+        setRate(local, b, donorRate);
+        donor.cap[b] -= delta;
+        local.cap[b] += delta;
+        donor.credit[b] -= delta;
+        local.credit[b] += delta;
+        donor.remainder[b] = 0;
+        local.remainder[b] = 0;
+        // End the old sample epoch so it cannot immediately undo the swap.
+        for (Shard peer : shards) {
+            peer.samples[b] = 0;
+        }
+        local.transferred = saturatingAdd(local.transferred, delta);
+        local.rebalances = saturatingAdd(local.rebalances, 1);
     }
 
     /**

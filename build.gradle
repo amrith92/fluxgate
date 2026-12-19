@@ -92,7 +92,8 @@ project(':core') {
         doFirst {
             report.get().asFile.parentFile.mkdirs()
         }
-        args report.get().asFile.absolutePath
+        args report.get().asFile.absolutePath,
+                layout.buildDirectory.file('reports/local-escrow/migration.csv').get().asFile.absolutePath
     }
 
     tasks.register('trafficShapeExperiment', JavaExec) {

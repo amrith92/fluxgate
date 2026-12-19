@@ -192,12 +192,13 @@ final class PermitLedger {
         if (previousGeneration != grant.generation()) {
             // Never carry fractional earned credit across a grant boundary.
             fixedRemainder = 0;
-            // Grant change is a discard, not a fresh full bucket. Cold and
-            // resident debt must both respect the new empty-start floor.
-            long floor = fixedNow + grant.cap();
-            fixedInitialDebt = Math.max(fixedInitialDebt, floor);
+            // A new grant starts empty. Move the virtual origin past any
+            // old debt in excess of the new cap (including the ceiling
+            // quantum). No stale cell can charge the smaller grant twice.
+            fixedNow += Math.max(0L, fixedCap + 1 - grant.cap());
+            fixedInitialDebt = fixedNow + grant.cap();
             if (pinned) {
-                fixedPinnedTat = Math.max(fixedPinnedTat, floor);
+                fixedPinnedTat = fixedInitialDebt;
             } else {
                 hot.clear();
             }
@@ -211,6 +212,12 @@ final class PermitLedger {
         if (elapsed > 0) {
             lastNanos = now;
             observationEpoch = Math.floorDiv(now, observationNanos);
+        }
+        // This clock belongs to exactly one pinned key. Discard residue
+        // at saturation so an entire integer burst is immediately usable.
+        // A keyed stripe shares its clock and must keep the ceiling rule.
+        if (pinned && fixedPinnedTat <= fixedNow) {
+            fixedRemainder = 0;
         }
         if (fixedNow >= FixedPointQuota.MAX) {
             if (pinned) {

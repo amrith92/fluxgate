@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import java.math.BigInteger;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Random;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
@@ -209,7 +210,78 @@ final class ConservationRefinementTest {
         assertTrue(gate.escrowStats().rebalances() > 0);
     }
 
-    private static BigInteger bi(long x) { return BigInteger.valueOf(x); }
+    @Test
+    void saturatedPinnedGrantRetainsItsWholeBurst() {
+        var gate = RatebraidLimiter.builder().withConservationLedger().build();
+        var budget = gate.bindPinned(new LimitPolicy("fraction", 1.5, 3, 60), 1);
+        assertEquals(0, budget.checkNanos(1, 0));
+        long idle = 3 * ONE + 1; // virtual clock has a sub-nano-permit residue
+        for (int i = 0; i < 3; i++) {
+            assertEquals(0, budget.checkNanos(1, idle));
+        }
+        assertTrue(budget.checkNanos(1, idle) > 0);
+        assertTrue(budget.checkNanos(1, idle + 666_666_666L) > 0);
+        assertEquals(0, budget.checkNanos(1, idle + 666_666_667L));
+    }
+
+    @Test
+    void leaseShrinkStartsEmptyWithoutChargingTheNewGrantForOldDebt() {
+        for (boolean pinned : new boolean[]{true, false}) {
+            var gate = RatebraidLimiter.builder().withConservationLedger().withLeasedQuotaShare(1).build();
+            var policy = new LimitPolicy("leased", 100, 100, 60);
+            var budget = pinned ? gate.bindPinned(policy, 1) : gate.bind(policy);
+            gate.installQuotaLease(1, 1, Duration.ofSeconds(30), 0);
+            assertTrue(budget.checkNanos(1, 0) > 0);
+            for (int i = 0; i < 100; i++) {
+                assertEquals(0, budget.checkNanos(1, ONE));
+            }
+            gate.installQuotaLease(0.125, 2, Duration.ofSeconds(30), ONE);
+            assertTrue(budget.checkNanos(1, ONE) > 0);
+            assertTrue(budget.checkNanos(1, ONE + 79_999_999) > 0);
+            assertEquals(0, budget.checkNanos(1, ONE + 80_000_000));
+            assertTrue(budget.checkNanos(1, ONE + 80_000_000) > 0);
+        }
+    }
+
+    @Test
+    void fullOwnerExchangePreservesBalanceAndCannotRunOnARejectedComposition() {
+        var clock = new AtomicLong();
+        var pool = new LocalPermitEscrow(4, 0, true, true,
+                List.of(new LocalPermitEscrow.Budget("a", 40, 40),
+                        new LocalPermitEscrow.Budget("blocked", 0, 40)), clock::get);
+        var a = pool.compose("a");
+        var both = pool.compose("a", "blocked");
+        clock.set(ONE);
+        for (int i = 0; i < 40; i++) {
+            assertTrue(pool.worker(0).tryAcquire(a));
+        }
+        clock.addAndGet(25_000_000);
+        assertTrue(pool.worker(0).tryAcquire(a));
+        assertEquals(1, pool.stats().rebalances());
+        clock.addAndGet(ONE);
+        for (int i = 0; i < 4; i++) {
+            assertTrue(pool.worker(1).tryAcquire(a));
+        }
+        clock.addAndGet(ONE);
+        assertTrue(pool.worker(1).tryAcquire(a));
+        var before = pool.stats();
+        assertTrue(!pool.worker(1).tryAcquire(both));
+        assertEquals(before.rebalances(), pool.stats().rebalances());
+        assertEquals(before.transferredNanoPermits(), pool.stats().transferredNanoPermits());
+        assertTrue(pool.worker(1).tryAcquire(a));
+        assertEquals(before.rebalances() + 1, pool.stats().rebalances());
+        assertEquals(before.transferredNanoPermits() + 36 * ONE, pool.stats().transferredNanoPermits());
+        for (int i = 0; i < 38; i++) {
+            assertTrue(pool.worker(1).tryAcquire(a));
+        }
+        for (int i = 0; i < 4; i++) {
+            assertTrue(!pool.worker(i).tryAcquire(a));
+        }
+    }
+
+    private static BigInteger bi(long x) {
+        return BigInteger.valueOf(x);
+    }
 
     private static AdmissionLanes.Lane lane(String id, double rate, double burst) {
         return new AdmissionLanes.Lane(new LimitPolicy(id, rate, burst, 60), 1L);
