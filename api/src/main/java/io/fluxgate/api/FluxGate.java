@@ -52,6 +52,10 @@ public final class FluxGate {
         } else {
             engineBuilder.withQuotaShare(builder.quotaShare);
         }
+        if (builder.escrowWorkers > 0) {
+            engineBuilder.withLocalEscrow(builder.escrowWorkers, builder.escrowReclaim, builder.adaptiveEscrow,
+                    builder.minimumBurstPerWorker);
+        }
         this.limiter = engineBuilder.build();
         this.admissionPlan = compiled.admissionPlan(limiter, hasher);
     }
@@ -81,6 +85,11 @@ public final class FluxGate {
     /** For thread-confined request handlers: bypass pooling and reuse the same scratch. */
     public CompiledPolicySet.AdmissionSession newAdmissionSession() {
         return admissionPlan.newSession();
+    }
+
+    /** Explicit worker affinity for an exclusively owned escrow admission session. */
+    public CompiledPolicySet.AdmissionSession newAdmissionSession(int worker) {
+        return admissionPlan.newSession(worker);
     }
 
     private static PolicyContext context(RequestContext ctx) {
@@ -140,6 +149,10 @@ public final class FluxGate {
         private double quotaShare = 1d;
         private boolean leasedQuota;
         private boolean emptyOnStart;
+        private int escrowWorkers;
+        private long escrowReclaim;
+        private boolean adaptiveEscrow;
+        private long minimumBurstPerWorker = 8;
         private int maxPolicies = 32;
 
         public Builder withPolicies(Collection<LimitPolicy> policies) {
@@ -213,6 +226,24 @@ public final class FluxGate {
 
         public Builder withEmptyStart(boolean empty) {
             this.emptyOnStart = empty;
+            return this;
+        }
+
+        /** Opt-in JVM-local escrow for pinned policy aggregates. */
+        public Builder withLocalEscrow(int workers, long reclaimTokens, boolean adaptive) {
+            return withLocalEscrow(workers, reclaimTokens, adaptive, 8);
+        }
+
+        public Builder withLocalEscrow(int workers, long reclaimTokens, boolean adaptive,
+                                       long minimumBurstPerWorker) {
+            if (workers < 1 || workers > 64 || reclaimTokens < 0 || reclaimTokens > 1_000_000_000L
+                    || minimumBurstPerWorker < 0 || minimumBurstPerWorker > 1_000_000_000L) {
+                throw new IllegalArgumentException("invalid local escrow configuration");
+            }
+            escrowWorkers = workers;
+            escrowReclaim = reclaimTokens;
+            adaptiveEscrow = adaptive;
+            this.minimumBurstPerWorker = minimumBurstPerWorker;
             return this;
         }
 

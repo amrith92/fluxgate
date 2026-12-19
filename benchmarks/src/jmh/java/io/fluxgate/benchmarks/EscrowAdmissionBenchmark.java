@@ -22,12 +22,18 @@ public class EscrowAdmissionBenchmark {
     private LocalPermitEscrow escrow;
     private LocalPermitEscrow shared;
     private LocalPermitEscrow forced;
+    private LocalPermitEscrow adaptive;
+    private LocalPermitEscrow.Composition adaptivePlan;
     private LocalPermitEscrow.Composition escrowPlan;
     private LocalPermitEscrow.Composition sharedPlan;
     private LocalPermitEscrow.Composition forcedPlan;
     private FluxGateLimiter pinned;
     private FluxGateLimiter.Budget pinnedFirst;
     private FluxGateLimiter.Budget pinnedSecond;
+    private FluxGateLimiter integrated;
+    private FluxGateLimiter.Budget integratedFirst;
+    private FluxGateLimiter.Budget integratedSecond;
+    private FluxGateLimiter.Budget integratedKeyed;
 
     private static List<LocalPermitEscrow.Budget> budgets(long rate, long burst) {
         return List.of(new LocalPermitEscrow.Budget("a", rate, burst),
@@ -38,6 +44,8 @@ public class EscrowAdmissionBenchmark {
     public void setup(BenchmarkParams params) {
         int count = params.getThreads();
         escrow = new LocalPermitEscrow(count, 64, budgets(RATE, BURST));
+        adaptive = new LocalPermitEscrow(count, 64, true, budgets(RATE, BURST));
+        adaptivePlan = adaptive.compose("a", "b");
         shared = new LocalPermitEscrow(1, 0, budgets(RATE, BURST));
         forced = new LocalPermitEscrow(count, 0, budgets(RATE, 1));
         escrowPlan = escrow.compose("a", "b");
@@ -46,21 +54,31 @@ public class EscrowAdmissionBenchmark {
         pinned = FluxGateLimiter.builder().build();
         pinnedFirst = pinned.bindPinned(new LimitPolicy("a", RATE, BURST, 60), 1L);
         pinnedSecond = pinned.bindPinned(new LimitPolicy("b", RATE, BURST, 60), 2L);
+        integrated = FluxGateLimiter.builder().withLocalEscrow(count, 64, true).build();
+        integratedFirst = integrated.bindPinned(new LimitPolicy("a", RATE, BURST, 60), 1L);
+        integratedSecond = integrated.bindPinned(new LimitPolicy("b", RATE, BURST, 60), 2L);
+        integratedKeyed = integrated.bind(new LimitPolicy("keyed", RATE, BURST, 60));
     }
 
     @State(Scope.Thread)
     public static class Worker {
         private LocalPermitEscrow.Worker local;
         private LocalPermitEscrow.Worker forced;
+        private LocalPermitEscrow.Worker adaptive;
         private LocalPermitEscrow.Worker fixed;
         private LocalPermitEscrow.Composition fixedPlan;
         private FluxGateLimiter.AdmissionBatch batch;
+        private FluxGateLimiter.AdmissionBatch integratedBatch;
+        private long key;
 
         @Setup(Level.Trial)
         public void setup(EscrowAdmissionBenchmark benchmark, BenchmarkParams params, ThreadParams thread) {
             int count = params.getThreads();
             local = benchmark.escrow.worker(thread.getThreadIndex());
             forced = benchmark.forced.worker(thread.getThreadIndex());
+            adaptive = benchmark.adaptive.worker(thread.getThreadIndex());
+            integratedBatch = benchmark.integrated.newBatch(thread.getThreadIndex());
+            key = thread.getThreadIndex();
             var fixedPool = new LocalPermitEscrow(1, 0, budgets(RATE / count, BURST / count));
             fixed = fixedPool.worker(0);
             fixedPlan = fixedPool.compose("a", "b");
@@ -102,6 +120,25 @@ public class EscrowAdmissionBenchmark {
     @Benchmark
     public boolean forcedReclaim(Worker worker, Admissions admissions) {
         return admissions.record(worker.forced.tryAcquire(forcedPlan));
+    }
+
+    @Benchmark
+    public boolean adaptive(Worker worker, Admissions admissions) {
+        return admissions.record(worker.adaptive.tryAcquire(adaptivePlan));
+    }
+
+    @Benchmark
+    public boolean integrated(Worker worker, Admissions admissions) {
+        worker.integratedBatch.add(integratedFirst, 1L);
+        worker.integratedBatch.add(integratedSecond, 2L);
+        return admissions.record(worker.integratedBatch.checkNanos(0) == 0L);
+    }
+
+    @Benchmark
+    public boolean integratedMixed(Worker worker, Admissions admissions) {
+        worker.integratedBatch.add(integratedFirst, 1L);
+        worker.integratedBatch.add(integratedKeyed, worker.key);
+        return admissions.record(worker.integratedBatch.checkNanos(0) == 0L);
     }
 
     @Benchmark

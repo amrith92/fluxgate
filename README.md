@@ -171,6 +171,24 @@ budget keys can bind budgets once and transactionally check a reusable batch.
 See [allocation-aware admission](docs/PERFORMANCE_PLAN.md) for the ownership contract,
 trade-offs, and benchmark procedure.
 
+### Optional adaptive local escrow
+
+For contended aggregate budgets, opt into JVM-local worker credits:
+
+```java
+FluxGate gate = FluxGate.builder().withPolicySet(policies)
+        .withLocalEscrow(4, 16, true).build();
+var session = gate.newAdmissionSession(workerIndex);
+```
+
+The worker fast path does not acquire a shared aggregate lock; idle credits and
+future refill ownership are reclaimable locally. Mixed per-key and aggregate
+budgets remain atomic; narrow burst budgets retain the exact shared scalar
+unless explicitly overridden. The default limiter is unchanged. Escrow uses
+its own monotonic admission clock, starts empty, and honors the static regional
+share or current trusted lease. See [adaptive local escrow](docs/LOCAL_PERMIT_ESCROW.md)
+for constraints, trade-offs, proof outline, and benchmark evidence.
+
 ## Building
 
 ```sh

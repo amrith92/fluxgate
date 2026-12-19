@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.SplittableRandom;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * In-process logical-clock replay. No network, target URL, application payload,
@@ -73,7 +74,16 @@ public final class TrafficShapeExperiment {
     }
 
     enum Mode {
-        BOUND_CORE, COMPILED_SCOPES
+        BOUND_CORE(false, false), COMPILED_SCOPES(true, false),
+        ADAPTIVE_ESCROW_BOUND(false, true), ADAPTIVE_ESCROW_COMPILED(true, true);
+
+        final boolean compiled;
+        final boolean escrow;
+
+        Mode(boolean compiled, boolean escrow) {
+            this.compiled = compiled;
+            this.escrow = escrow;
+        }
     }
 
     /** Small deterministic regression on both entry paths; full suite is a Gradle JavaExec. */
@@ -106,7 +116,7 @@ public final class TrafficShapeExperiment {
         for (Mode mode : Mode.values()) {
             // Run three trace seeds in the lower-level engine, and the same first
             // trace through the compiled HMAC/predicate/composition path.
-            int repetitions = mode == Mode.COMPILED_SCOPES ? 1 : seeds;
+            int repetitions = mode == Mode.BOUND_CORE ? seeds : 1;
             for (int trial = 0; trial < repetitions; trial++) {
                 long seed = 93217L + trial * 1009L;
                 Result baseline = null;
@@ -235,8 +245,10 @@ public final class TrafficShapeExperiment {
         private final double share;
         private final FluxGateLimiter engine;
         private final FluxGateLimiter.Budget[] budgets;
-        private final FluxGateLimiter.AdmissionBatch batch;
-        private final CompiledPolicySet.AdmissionSession session;
+        private final FluxGateLimiter.AdmissionBatch[] batches;
+        private final CompiledPolicySet.AdmissionSession[] sessions;
+        private final AtomicLong clock = new AtomicLong();
+        private final boolean escrow;
         private final Oracle shadow;
         private final Oracle ideal;
         private int verifiedOrdinal;
@@ -247,6 +259,7 @@ public final class TrafficShapeExperiment {
         Region(int region, Scenario scenario, long seed, Mode mode, boolean full) {
             this.region = region;
             this.scenario = scenario;
+            escrow = mode.escrow;
             share = PLAN.shareFor(REGION_NAMES[region]);
             long regionSeed = seed + 100_003L * region;
             // Keep benign input identical in attack and EXPECTED control traces.
@@ -258,20 +271,31 @@ public final class TrafficShapeExperiment {
             for (int i = 0; i < stats.length; i++) {
                 stats[i] = new Stats(regionSeed + 4 + i);
             }
-            engine = FluxGateLimiter.builder().withPolicies(POLICIES).withStaticQuotaPlan(PLAN, REGION_NAMES[region])
-                    .withShardCapacity(4096).withSketch(4, 65_536).build();
-            if (mode == Mode.BOUND_CORE) {
+            var builder = FluxGateLimiter.builder().withPolicies(POLICIES)
+                    .withStaticQuotaPlan(PLAN, REGION_NAMES[region]).withShardCapacity(4096).withSketch(4, 65_536);
+            if (escrow) {
+                builder.withLocalEscrow(4, 16, true).withEscrowClock(clock::get);
+            }
+            engine = builder.build();
+            int workers = escrow ? 4 : 1;
+            if (!mode.compiled) {
                 budgets = new FluxGateLimiter.Budget[POLICIES.size()];
                 for (int i = 0; i < budgets.length; i++) {
                     budgets[i] = i % 3 == 0 ? engine.bindPinned(POLICIES.get(i), 1L) : engine.bind(POLICIES.get(i));
                 }
-                batch = engine.newBatch();
-                session = null;
+                batches = new FluxGateLimiter.AdmissionBatch[workers];
+                for (int w = 0; w < workers; w++) {
+                    batches[w] = escrow ? engine.newBatch(w) : engine.newBatch();
+                }
+                sessions = null;
             } else {
                 budgets = null;
-                batch = null;
-                session = CompiledPolicySet.of(POLICIES).admissionPlan(engine, new KeyHasher("synthetic-test"))
-                        .newSession();
+                batches = null;
+                sessions = new CompiledPolicySet.AdmissionSession[workers];
+                var plan = CompiledPolicySet.of(POLICIES).admissionPlan(engine, new KeyHasher("synthetic-test"));
+                for (int w = 0; w < workers; w++) {
+                    sessions[w] = escrow ? plan.newSession(w) : plan.newSession();
+                }
             }
             // Establish a common zero-permit epoch without granting anything.
             admit(0, 0, 0, 0);
@@ -281,6 +305,7 @@ public final class TrafficShapeExperiment {
         }
 
         void runBin(int bin, long now) {
+            clock.set(now);
             int v = verified[bin];
             int a = anonymous[bin];
             int f = flood[bin];
@@ -321,13 +346,21 @@ public final class TrafficShapeExperiment {
         }
 
         private boolean admit(int trafficClass, int source, int account, long now) {
-            if (session != null) {
+            int worker = 0;
+            if (escrow) {
+                // Observable tuple only: 95% worker skew, migrating every five seconds.
+                long hash = PrimitiveHotCache.mix(((long) source << 32) ^ account);
+                worker = Math.floorMod(hash, 100L) < 95 ? (int) (now / (5 * SECOND) % 4)
+                        : (int) (hash & 3);
+            }
+            if (sessions != null) {
                 // Inputs are synthetic metadata; class is trusted by the policy.
                 var context = new PolicyContext(null, "/synthetic", Map.of("class", CLASS_NAMES[trafficClass],
                         "source", Integer.toString(source), "account", Integer.toString(account)));
-                return session.checkNanos(context, now) == 0;
+                return sessions[worker].checkNanos(context, now) == 0;
             }
             int offset = trafficClass * 3;
+            var batch = batches[worker];
             batch.add(budgets[offset], 1L);
             batch.add(budgets[offset + 1], PrimitiveHotCache.mix(source));
             batch.add(budgets[offset + 2], PrimitiveHotCache.mix(account));
