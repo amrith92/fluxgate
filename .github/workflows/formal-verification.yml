@@ -36,9 +36,26 @@ jobs:
           lean --version | tee ../evidence/lean-version.log
           # Reject custom axiom declarations; Lean warnings are errors. The
           # explicit theorem audits in RatebraidFormal.lean list dependencies.
-          ! grep -nE '^[[:space:]]*(axiom|constant)[[:space:]]' RatebraidFormal.lean
+          if grep -nE '^[[:space:]]*(axiom|constant)[[:space:]]' RatebraidFormal.lean; then
+            echo 'Custom axiom declaration found' >&2
+            exit 1
+          fi
           lake env lean -DwarningAsError=true RatebraidFormal.lean | tee ../evidence/lean.log
-          ! grep -E 'sorryAx|Lean.ofReduceBool' ../evidence/lean.log
+          python3 - <<'PYTHON'
+          import pathlib, re
+          source = pathlib.Path("RatebraidFormal.lean").read_text()
+          log = pathlib.Path("../evidence/lean.log").read_text()
+          expected = set(re.findall(r"^theorem (\w+)", source, re.M))
+          audited = set()
+          allowed = {"propext", "Classical.choice", "Quot.sound"}
+          for name, deps in re.findall(r"'RatebraidFormal\.(\w+)' depends on axioms: \[([^\]]*)\]", log):
+              audited.add(name)
+              assert {a.strip() for a in deps.split(",") if a.strip()} <= allowed, (name, deps)
+          for name in re.findall(r"'RatebraidFormal\.(\w+)' does not depend on any axioms", log):
+              audited.add(name)
+          assert expected == audited and expected, (expected - audited, audited - expected)
+          print(f"Allowlisted kernel axioms for {len(audited)} theorems")
+          PYTHON
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -63,8 +80,9 @@ jobs:
           curl --fail --location --retry 3 \
             https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar \
             --output "$RUNNER_TEMP/tla2tools.jar"
-          # Official v1.7.4 release checksum.
+          # Official release SHA-1 plus SHA-256 measured from the verified JAR.
           echo "bee4a54f3ee3d4afc347c3240ec2d9e93b075104  $RUNNER_TEMP/tla2tools.jar" | sha1sum --check
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum --check
       - name: Check models and detect deliberately broken variants
         run: bash formal/check-tlc.sh "$RUNNER_TEMP/tla2tools.jar"
       - uses: actions/upload-artifact@v4

@@ -31,27 +31,27 @@ theorem stepConservation {cap unit : Nat} {s t : Bucket}
     (h : Step cap unit s t) :
     t.spent + t.credit + s.allowance ≤ s.spent + s.credit + t.allowance := by
   cases h with
-  | refill s earned =>
+  | refill earned =>
     have hm : min cap (s.credit + earned) ≤ s.credit + earned := Nat.min_le_right _ _
     change s.spent + min cap (s.credit + earned) + s.allowance ≤
       s.spent + s.credit + (s.allowance + earned)
     omega
-  | admit s available =>
+  | admit available =>
     change s.spent + unit + (s.credit - unit) + s.allowance ≤
       s.spent + s.credit + s.allowance
     omega
-  | discard s keep conservative =>
+  | discard keep conservative =>
     change s.spent + keep + s.allowance ≤ s.spent + s.credit + s.allowance
     omega
 
 theorem stepCap {cap unit : Nat} {s t : Bucket}
     (h : Step cap unit s t) (hc : s.credit ≤ cap) : t.credit ≤ cap := by
   cases h with
-  | refill s earned => exact Nat.min_le_left _ _
-  | admit s available =>
+  | refill earned => exact Nat.min_le_left _ _
+  | admit available =>
     change s.credit - unit ≤ cap
     omega
-  | discard s keep conservative =>
+  | discard keep conservative =>
     change keep ≤ cap
     omega
 
@@ -122,17 +122,21 @@ theorem compositionCommit {Id : Type} (selected : Id → Prop)
     (transaction selected credit unit).1 = true ∧
     (transaction selected credit unit).2 i + unit = credit i := by
   classical
-  have ha := h i hi
-  simp [transaction, h, hi] <;> omega
+  unfold transaction
+  rw [if_pos h]
+  simp only [if_pos hi]
+  exact ⟨True.intro, Nat.sub_add_cancel (h i hi)⟩
 
 theorem compositionUntouched {Id : Type} (selected : Id → Prop)
     (credit : Id → Nat) (unit : Nat)
     (i : Id) (hi : ¬ selected i) :
     (transaction selected credit unit).2 i = credit i := by
   classical
+  unfold transaction
   by_cases h : ∀ j, selected j → unit ≤ credit j
-  · simp [transaction, h, hi]
-  · simp [transaction, h]
+  · rw [if_pos h]
+    simp [hi]
+  · rw [if_neg h]
 
 theorem compositionReject {Id : Type} (selected : Id → Prop)
     (credit : Id → Nat) (unit : Nat)
@@ -351,18 +355,42 @@ theorem proportionalDeficit (counts : List Nat) (burst : Nat)
           (totalMember counts c hc))
     _ = _ := weightedTotal counts (counts.length - 1)
 
+
+#print axioms stepConservation
+#print axioms stepCap
+#print axioms runConservation
+#print axioms runCap
+#print axioms intervalEnvelope
+#print axioms stepCounters
+#print axioms runCounters
 #print axioms intervalDifference
 #print axioms constantRateEnvelope
 #print axioms compositionCommit
+#print axioms compositionUntouched
 #print axioms compositionReject
 #print axioms rowMinimumLowerBound
+#print axioms mirrorPreservesOwnDebt
+#print axioms collisionCannotReduceDebt
+#print axioms debtRebaseMonotone
+#print axioms conservativeDecision
+#print axioms sumDominance
 #print axioms partitionEnvelope
 #print axioms twoWayFloor
 #print axioms cappedRefillDominates
+#print axioms parentCanAdmitLeft
+#print axioms parentCanAdmitRight
 #print axioms transferConservation
+#print axioms transferFits
+#print axioms capShrinkConservation
+#print axioms sufficientHeadroom
 #print axioms reserveAllocation
 #print axioms scaledMixture
+#print axioms affineTotal
 #print axioms proportionalAllocation
+#print axioms workerDeficitBound
+#print axioms totalMember
+#print axioms totalMapLe
+#print axioms weightedTotal
 #print axioms proportionalDeficit
 
 end RatebraidFormal

@@ -158,6 +158,29 @@ than publishing artifacts or modifying quotas. Inspect the jobs for the
 exact PR head. A checked-in specification is not evidence of a successful
 proof/check run by itself.
 
+## Local verification evidence
+
+On 19 December 2026 the pinned Lean 4.19.0 compiler and Lake completed
+successfully with warnings treated as errors. All 36 theorem declarations
+were audited: their kernel dependencies were confined to `propext`,
+`Quot.sound` and `Classical.choice`; no `sorryAx` was present.
+
+TLC v1.7.4 (TLC 2.19, rev 5a47802, Java 21) completed both positive
+configurations and identified each intended negative-control violation:
+
+| Configuration | Generated states | Distinct states | Outcome |
+| --- | ---: | ---: | --- |
+| Composition | 3,850,949 | 536,687 | No invariant violations, queue exhausted |
+| Escrow | 2,988,763 | 93,875 | No invariant violations, queue exhausted |
+| CompositionBroken | — | — | AtomicDecision violated |
+| EscrowBrokenTransfer | — | — | LocalConservation violated |
+| EscrowBrokenIsolation | — | — | RegionalEntitlement violated |
+
+These are bounded, fingerprint-based TLC explorations, not unbounded
+temporal proofs. The source hashes and tool provenance are in
+[`formal/LOCAL_EVIDENCE.md`](https://github.com/amrith92/ratebraid/blob/main/formal/LOCAL_EVIDENCE.md).
+CI must independently reproduce the results at the reviewed head.
+
 ## Next proof obligations
 
 1. Refine the Java virtual-time debt ledger, hot promotion/eviction,
