@@ -104,3 +104,25 @@ jobs:
         with:
           name: admission-jmh-smoke
           path: benchmarks/build/admission-smoke
+
+
+      - name: Local escrow replay and JMH smoke (Java 21)
+        if: matrix.java == 21 && success()
+        timeout-minutes: 5
+        run: |
+          ./gradlew :core:localEscrowExperiment :benchmarks:jmhJar
+          JAR=$(find benchmarks/build/libs -name '*-jmh.jar' -print -quit)
+          test -n "$JAR"
+          mkdir -p benchmarks/build/escrow-smoke
+          java -jar "$JAR" '.*EscrowAdmissionBenchmark.*' -bm thrpt -tu s -f 1 -wi 1 -i 2 -w 1s -r 1s -t 4 -prof gc -rf json -rff benchmarks/build/escrow-smoke/throughput.json
+          java -jar "$JAR" '.*EscrowAdmissionBenchmark.*' -bm sample -tu ns -f 1 -wi 1 -i 2 -w 1s -r 1s -t 4 -prof gc -rf json -rff benchmarks/build/escrow-smoke/latency.json
+
+      - name: Upload local escrow evidence
+        if: matrix.java == 21 && success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-escrow-evidence
+          path: |
+            core/build/reports/local-escrow/replay.csv
+            benchmarks/build/escrow-smoke
+          if-no-files-found: error

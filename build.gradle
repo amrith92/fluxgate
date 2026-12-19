@@ -83,6 +83,18 @@ subprojects {
 }
 
 project(':core') {
+    tasks.register('localEscrowExperiment', JavaExec) {
+        dependsOn tasks.named('testClasses')
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'io.fluxgate.core.LocalEscrowExperiment'
+        maxHeapSize = '256m'
+        def report = layout.buildDirectory.file('reports/local-escrow/replay.csv')
+        doFirst {
+            report.get().asFile.parentFile.mkdirs()
+        }
+        args report.get().asFile.absolutePath
+    }
+
     tasks.register('trafficShapeExperiment', JavaExec) {
         dependsOn tasks.named('testClasses')
         classpath = sourceSets.test.runtimeClasspath
