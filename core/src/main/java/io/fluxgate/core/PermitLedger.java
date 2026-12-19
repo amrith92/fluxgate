@@ -14,8 +14,11 @@ import java.util.concurrent.locks.ReentrantLock;
 final class PermitLedger {
 
     private static final double REBASE_AT = 1_000_000_000d;
-    private static final int COMPOSITE_SPINS = 256;
+    private static final boolean MULTICORE = Runtime.getRuntime().availableProcessors() > 1;
+
+    private static final int COMPOSITE_SPINS = MULTICORE ? 256 : 0;
     private final boolean pinned;
+    private final int pinnedSpins;
     private double pinnedTat;
     private long pinnedCount;
     private long pinnedEpoch;
@@ -39,6 +42,7 @@ final class PermitLedger {
 
     PermitLedger(int capacity, int depth, int width, Duration observationWindow) {
         this.pinned = false;
+        this.pinnedSpins = 0;
         this.hot = new PrimitiveHotCache(capacity);
         this.width = width;
         this.widthMask = (width & (width - 1)) == 0 ? width - 1 : -1;
@@ -53,8 +57,9 @@ final class PermitLedger {
     }
 
     /** A construction-time, non-evictable aggregate key. No sketch or hot-cache state. */
-    PermitLedger(Duration observationWindow) {
+    PermitLedger(Duration observationWindow, int spins) {
         pinned = true;
+        pinnedSpins = MULTICORE ? spins : 0;
         observationNanos = observationWindow.toNanos();
         width = 0;
         widthMask = -1;
@@ -68,14 +73,22 @@ final class PermitLedger {
     // A short critical section commonly completes before an AQS park/unpark.
     // Bound the spin and retain the blocking fallback; never reject on contention.
     void acquire() {
-        lock.lock();
+        if (pinnedSpins > 0) {
+            acquireWithSpins(pinnedSpins);
+        } else {
+            lock.lock();
+        }
     }
 
     void acquireComposite() {
+        acquireWithSpins(COMPOSITE_SPINS);
+    }
+
+    private void acquireWithSpins(int spins) {
         if (lock.tryLock()) {
             return;
         }
-        for (int i = 0; i < COMPOSITE_SPINS; i++) {
+        for (int i = 0; i < spins; i++) {
             Thread.onSpinWait();
             if (!lock.isLocked() && lock.tryLock()) {
                 return;

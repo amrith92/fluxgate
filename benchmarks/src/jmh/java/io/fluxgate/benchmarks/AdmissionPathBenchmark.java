@@ -34,6 +34,7 @@ public class AdmissionPathBenchmark {
     private FluxGate scopedFacade;
     private FluxGateLimiter.Budget routeBudget;
     private FluxGateLimiter.Budget genericHotBudget;
+    private FluxGateLimiter.Budget spinningHotBudget;
     private FluxGateLimiter.Budget accountBudget;
     private FluxGateLimiter.Budget disabledBudget;
     private AdmissionLanes lanes;
@@ -56,6 +57,8 @@ public class AdmissionPathBenchmark {
                 .withSecret("benchmark-only-secret").withShardCapacity(65_536).build();
         routeBudget = limiter.bindPinned(route, 42L);
         genericHotBudget = limiter.bind(new LimitPolicy("generic-hot", 10_000_000, 100_000_000, 60));
+        spinningHotBudget = FluxGateLimiter.builder().withPinnedWaitSpins(64).build()
+                .bindPinned(new LimitPolicy("spin-hot", 10_000_000, 100_000_000, 60), 42L);
         accountBudget = limiter.bind(account);
         disabledBudget = limiter.bind(new LimitPolicy("disabled", 0, 0, 60));
         lanes = new AdmissionLanes(limiter,
@@ -161,6 +164,11 @@ public class AdmissionPathBenchmark {
     @Benchmark
     public boolean boundGenericHot(Admissions admissions) {
         return admissions.record(genericHotBudget.checkNanos(42L, System.nanoTime()) == 0L);
+    }
+
+    @Benchmark
+    public boolean boundPinnedSpinHot(Admissions admissions) {
+        return admissions.record(spinningHotBudget.checkNanos(42L, System.nanoTime()) == 0L);
     }
 
     @Benchmark

@@ -22,6 +22,7 @@ public final class ContendedAdmissionHarness {
 
     public static void main(String[] args) throws Exception {
         pinnedAndGenericShareDebt();
+        spinTuningIsOptional();
         latePinCannotResetDebt();
         pinnedClockAndLease();
         alternativeAtomicity();
@@ -49,6 +50,15 @@ public final class ContendedAdmissionHarness {
         require(gate.checkNanos(41, p, 0) == 0, "different key still supported");
         require(gate.bindPinned(p, 42).checkNanos(42, SECOND) == 0, "pinned refill");
         require(gate.sketchEstimate(42) >= 1, "pinned diagnostics");
+    }
+
+    private static void spinTuningIsOptional() {
+        var gate = FluxGateLimiter.builder().withPinnedWaitSpins(64).build();
+        var p = gate.bindPinned(new LimitPolicy("spin", 1, 1, 60), 42);
+        require(p.checkNanos(42, 0) == 0, "spin configuration admits");
+        require(p.checkNanos(42, 0) > 0, "spin cannot mint permits");
+        expectInvalid(() -> FluxGateLimiter.builder().withPinnedWaitSpins(-1));
+        expectInvalid(() -> FluxGateLimiter.builder().withPinnedWaitSpins(1025));
     }
 
     private static void latePinCannotResetDebt() {
@@ -149,7 +159,8 @@ public final class ContendedAdmissionHarness {
     }
 
     private static void concurrentMixedAdmissions() throws Exception {
-        var gate = limiter();
+        var gate = FluxGateLimiter.builder().withPinnedWaitSpins(64).withShardCapacity(64)
+                .withSketch(4, 256).build();
         var policy = new LimitPolicy("mixed", 1, 31, 60);
         var shared = gate.bindPinned(policy, 42);
         var secondary = gate.bind(new LimitPolicy("secondary", 1, 31, 60));

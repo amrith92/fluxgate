@@ -36,6 +36,7 @@ public final class FluxGateLimiter {
     private final int capacity;
     private final int depth;
     private final int width;
+    private final int pinnedWaitSpins;
     private final Duration observationWindow;
     private final boolean emptyOnStart;
     private final AtomicReference<Long> emptyStartEpoch = new AtomicReference<>();
@@ -45,6 +46,7 @@ public final class FluxGateLimiter {
         capacity = builder.shardCapacity;
         depth = builder.sketchDepth;
         width = builder.sketchWidth;
+        pinnedWaitSpins = builder.pinnedWaitSpins;
         observationWindow = builder.sliceWindow == null ? builder.rotationPeriod : builder.sliceWindow;
         if (maxPolicies <= 0 || capacity <= 0 || depth <= 0 || width <= 0
                 || observationWindow.toNanos() <= 0 || builder.rotationPeriod.toNanos() <= 0) {
@@ -497,7 +499,7 @@ public final class FluxGateLimiter {
             this.policy = policy;
             this.order = order;
             this.pinnedKey = pinnedKey == null ? 0L : pinnedKey;
-            pinned = pinnedKey == null ? null : new PermitLedger(owner.observationWindow);
+            pinned = pinnedKey == null ? null : new PermitLedger(owner.observationWindow, owner.pinnedWaitSpins);
             staticRate = owner.limitScaler.scale(policy.limitPerSecond(), owner.allocation.ceiling());
             staticBurst = allocatedBurst(policy, owner.allocation.ceiling());
             stripeCount = Integer.highestOneBit(Math.min(64, Math.min(owner.width, Math.max(1, owner.capacity / 16))));
@@ -714,6 +716,7 @@ public final class FluxGateLimiter {
         private int maxPolicies = 32;
         private int sketchDepth = 4;
         private int sketchWidth = 1 << 16;
+        private int pinnedWaitSpins;
         private Duration rotationPeriod = Duration.ofSeconds(1);
         private Duration sliceWindow;
         private FluxGateMetrics metrics = FluxGateMetrics.noop();
@@ -724,6 +727,19 @@ public final class FluxGateLimiter {
         private boolean leasedQuota;
         private boolean emptyOnStart;
         private Collection<LimitPolicy> policies = PolicyCompiler.defaults().policies();
+
+        /**
+         * Optional bounded spin before blocking on a pinned single-budget check.
+         * Default zero favors throughput; tune against tail latency and CPU on the
+         * actual deployment. No spin can cause denial, and single-core JVMs skip it.
+         */
+        public Builder withPinnedWaitSpins(int spins) {
+            if (spins < 0 || spins > 1024) {
+                throw new IllegalArgumentException("pinned wait spins must be between 0 and 1024");
+            }
+            pinnedWaitSpins = spins;
+            return this;
+        }
 
         public Builder withShardCapacity(int shardCapacity) {
             this.shardCapacity = shardCapacity;
