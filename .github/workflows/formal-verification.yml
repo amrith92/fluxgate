@@ -1,0 +1,74 @@
+name: Formal verification
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lean:
+    name: Lean 4 conservation proofs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: formal/lean
+          auto-config: false
+          build: true
+          build-args: "--wfail"
+          test: false
+          lint: false
+          use-mathlib-cache: false
+          use-github-cache: false
+      - name: Check proof source and report kernel axioms
+        working-directory: formal/lean
+        run: |
+          set -euo pipefail
+          mkdir -p ../evidence
+          lean --version | tee ../evidence/lean-version.log
+          # Reject custom axiom declarations; Lean warnings are errors. The
+          # explicit theorem audits in RatebraidFormal.lean list dependencies.
+          ! grep -nE '^[[:space:]]*(axiom|constant)[[:space:]]' RatebraidFormal.lean
+          lake env lean -DwarningAsError=true RatebraidFormal.lean | tee ../evidence/lean.log
+          ! grep -E 'sorryAx|Lean.ofReduceBool' ../evidence/lean.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lean-verification
+          path: formal/evidence/
+
+  tla:
+    name: TLA+ bounded safety and mutation checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Fetch pinned TLC release
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar \
+            --output "$RUNNER_TEMP/tla2tools.jar"
+          # Official v1.7.4 release checksum.
+          echo "bee4a54f3ee3d4afc347c3240ec2d9e93b075104  $RUNNER_TEMP/tla2tools.jar" | sha1sum --check
+      - name: Check models and detect deliberately broken variants
+        run: bash formal/check-tlc.sh "$RUNNER_TEMP/tla2tools.jar"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tla-verification
+          path: formal/evidence/
