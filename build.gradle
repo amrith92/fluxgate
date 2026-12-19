@@ -83,6 +83,14 @@ subprojects {
 }
 
 project(':core') {
+    tasks.register('trafficShapeExperiment', JavaExec) {
+        dependsOn tasks.named('testClasses')
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'io.fluxgate.core.TrafficShapeExperiment'
+        maxHeapSize = '512m'
+        args '--full', layout.buildDirectory.file('reports/traffic-shapes/traffic-shapes.csv').get().asFile.absolutePath
+    }
+
     dependencies {
         implementation 'org.slf4j:slf4j-api:2.0.12'
         implementation 'com.fasterxml.jackson.core:jackson-databind:2.16.1'
