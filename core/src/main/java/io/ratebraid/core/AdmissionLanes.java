@@ -4,6 +4,8 @@ import io.ratebraid.core.policy.LimitPolicy;
 
 import java.math.BigDecimal;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -45,7 +47,7 @@ public final class AdmissionLanes {
     }
 
     /**
-     * Experimental statically closed partition. The parent is a virtual
+     * Statically closed partition. The parent is a virtual
      * capacity envelope: its ID must be new and cannot be bound independently.
      * Requires the integer ledger and a static regional entitlement, without escrow.
      * Children must be new policy IDs and may only spend their canonical key.
@@ -62,26 +64,11 @@ public final class AdmissionLanes {
         Objects.requireNonNull(aggregate, "aggregate");
         Objects.requireNonNull(protectedLane, "protectedLane");
         Objects.requireNonNull(open, "open");
-        var ids = new HashSet<String>();
-        ids.add(aggregate.policy().id());
-        BigDecimal rate = BigDecimal.ZERO;
-        double burst = 0;
-        for (Lane lane : new Lane[]{protectedLane, open, excess}) {
-            if (lane == null) {
-                continue;
-            }
-            if (!ids.add(lane.policy().id())) {
-                throw new IllegalArgumentException("each lane needs a distinct policy ID");
-            }
-            rate = rate.add(new BigDecimal(lane.policy().limitPerSecond()));
-            burst += Math.floor(lane.policy().burstTokens());
-        }
-        if (rate.compareTo(new BigDecimal(aggregate.policy().limitPerSecond())) > 0
-                || burst > Math.floor(aggregate.policy().burstTokens())) {
-            throw new IllegalArgumentException("child lanes exceed the aggregate rate or burst");
-        }
+        var children = excess == null ? List.of(protectedLane, open) : List.of(protectedLane, open, excess);
         if (eliminateParent) {
-            limiter.reserveVirtualParent(aggregate.policy(), protectedLane, open, excess);
+            limiter.reserveVirtualParents(Map.of(aggregate.policy(), children));
+        } else {
+            validateEnvelope(aggregate.policy(), children);
         }
         Bound physicalParent = eliminateParent ? null : bind(limiter, aggregate);
         this.protectedLane = bind(limiter, protectedLane);
@@ -91,6 +78,24 @@ public final class AdmissionLanes {
             this.aggregate = null;
         } else {
             this.aggregate = physicalParent;
+        }
+    }
+
+    static void validateEnvelope(LimitPolicy parent, List<Lane> children) {
+        var ids = new HashSet<String>();
+        ids.add(parent.id());
+        BigDecimal rate = BigDecimal.ZERO;
+        double burst = 0;
+        for (Lane lane : children) {
+            if (!ids.add(lane.policy().id())) {
+                throw new IllegalArgumentException("each lane needs a distinct policy ID");
+            }
+            rate = rate.add(new BigDecimal(lane.policy().limitPerSecond()));
+            burst += Math.floor(lane.policy().burstTokens());
+        }
+        if (rate.compareTo(new BigDecimal(parent.limitPerSecond())) > 0
+                || burst > Math.floor(parent.burstTokens())) {
+            throw new IllegalArgumentException("child lanes exceed the aggregate rate or burst");
         }
     }
 

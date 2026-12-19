@@ -35,26 +35,30 @@ jobs:
           mkdir -p ../evidence
           lean --version | tee ../evidence/lean-version.log
           # Reject custom axiom declarations; Lean warnings are errors. The
-          # explicit theorem audits in RatebraidFormal.lean list dependencies.
-          if grep -nE '^[[:space:]]*(axiom|constant)[[:space:]]' RatebraidFormal.lean; then
+          # explicit theorem audits in both modules list dependencies.
+          if grep -nE '^[[:space:]]*(axiom|constant)[[:space:]]' *.lean; then
             echo 'Custom axiom declaration found' >&2
             exit 1
           fi
-          lake env lean -DwarningAsError=true RatebraidFormal.lean | tee ../evidence/lean.log
+          for module in RatebraidFormal Synchronization; do
+            lake env lean -DwarningAsError=true "$module.lean" | tee "../evidence/$module.log"
+          done
           python3 - <<'PYTHON'
           import pathlib, re
-          source = pathlib.Path("RatebraidFormal.lean").read_text()
-          log = pathlib.Path("../evidence/lean.log").read_text()
-          expected = set(re.findall(r"^theorem (\w+)", source, re.M))
-          audited = set()
-          allowed = {"propext", "Classical.choice", "Quot.sound"}
-          for name, deps in re.findall(r"'RatebraidFormal\.(\w+)' depends on axioms: \[([^\]]*)\]", log):
-              audited.add(name)
-              assert {a.strip() for a in deps.split(",") if a.strip()} <= allowed, (name, deps)
-          for name in re.findall(r"'RatebraidFormal\.(\w+)' does not depend on any axioms", log):
-              audited.add(name)
-          assert expected == audited and expected, (expected - audited, audited - expected)
-          print(f"Allowlisted kernel axioms for {len(audited)} theorems")
+          for module, namespace in [("RatebraidFormal", "RatebraidFormal"),
+                                    ("Synchronization", "RatebraidFormal.Synchronization")]:
+              source = pathlib.Path(f"{module}.lean").read_text()
+              log = pathlib.Path(f"../evidence/{module}.log").read_text()
+              expected = set(re.findall(r"^theorem (\w+)", source, re.M))
+              audited = set()
+              allowed = {"propext", "Classical.choice", "Quot.sound"}
+              name_pattern = "'" + re.escape(namespace) + r"\.(\w+)' "
+              for name, deps in re.findall(name_pattern + r"depends on axioms: \[([^\]]*)\]", log):
+                  audited.add(name)
+                  assert {a.strip() for a in deps.split(",") if a.strip()} <= allowed, (name, deps)
+              audited.update(re.findall(name_pattern + "does not depend on any axioms", log))
+              assert expected == audited and expected, (expected - audited, audited - expected)
+              print(f"{module} allowlisted kernel axioms for {len(audited)} theorems")
           PYTHON
       - uses: actions/upload-artifact@v4
         if: always()

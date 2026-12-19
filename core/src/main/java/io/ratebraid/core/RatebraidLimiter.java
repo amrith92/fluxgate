@@ -16,6 +16,8 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -44,10 +46,10 @@ public final class RatebraidLimiter {
     private final boolean emptyOnStart;
     private final boolean conservationLedger;
     private final boolean leasedQuota;
-    // An elided parent is a virtual envelope, not a independently spendable
+    // An elided parent is a virtual envelope, not an independently spendable
     // budget. Reserve its ID under the registry lock before exposing the lanes.
-    private final java.util.Set<String> virtualParents = ConcurrentHashMap.newKeySet();
-    private final java.util.Map<String, Long> closedChildren = new java.util.HashMap<>();
+    private final HashSet<String> virtualParents = new HashSet<>();
+    private final Map<String, Long> closedChildren = new HashMap<>();
     private final LocalPermitEscrow escrow;
     private final long minimumEscrowBurst;
     private final AtomicReference<Long> emptyStartEpoch = new AtomicReference<>();
@@ -177,6 +179,10 @@ public final class RatebraidLimiter {
             throw new IllegalStateException("local escrow is not enabled");
         }
         return escrow.stats();
+    }
+
+    LocalPermitEscrow.Balance[] escrowBalances() {
+        return escrow.balances();
     }
 
     public boolean localEscrowEnabled() {
@@ -894,7 +900,8 @@ public final class RatebraidLimiter {
                 int shardCapacity = owner.capacity / stripeCount + (i < owner.capacity % stripeCount ? 1 : 0);
                 int shardWidth = owner.width / stripeCount + (i < owner.width % stripeCount ? 1 : 0);
                 result[i] = new PermitLedger(shardCapacity, owner.depth, shardWidth,
-                        owner.observationWindow, owner.conservationLedger);
+                        owner.observationWindow, owner.conservationLedger,
+                        fixedStatic != null && (owner.leasedQuota || fixedStatic.rate() % FixedPointQuota.ONE != 0));
             }
             return result;
         }
@@ -952,37 +959,63 @@ public final class RatebraidLimiter {
         }
     }
 
-    /** Used only by the closed, static AdmissionLanes partition factory. */
-    void reserveVirtualParent(LimitPolicy parent, AdmissionLanes.Lane... children) {
-        if (!conservationLedger || leasedQuota || escrow != null) {
+    /** Only a common, static grant on exact ledgers supports the dominance proof. */
+    public boolean supportsBudgetElimination() {
+        return conservationLedger && !leasedQuota && escrow == null;
+    }
+
+    /** Install the entire physical plan and its fences as one registry operation. */
+    public void installCompiledPolicies(CompiledPolicySet.Certificate certificate) {
+        installPolicies(certificate.groups(), certificate.physical());
+    }
+
+    void reserveVirtualParents(Map<LimitPolicy, List<AdmissionLanes.Lane>> groups) {
+        installPolicies(groups, List.of());
+    }
+
+    /**
+     * Reserve fresh aggregate IDs and fence their mandatory children to one key each.
+     * The compiler or partition factory must establish traffic coverage. This method
+     * independently checks capacity and identity before changing the registry.
+     */
+    private void installPolicies(Map<LimitPolicy, List<AdmissionLanes.Lane>> groups, List<LimitPolicy> physical) {
+        if (!groups.isEmpty() && !supportsBudgetElimination()) {
             throw new IllegalStateException("parent elimination requires static fixed-point allocation without escrow");
         }
+        var parents = new HashSet<String>();
+        var children = new HashMap<String, AdmissionLanes.Lane>();
+        for (var group : groups.entrySet()) {
+            var parent = group.getKey();
+            var witnesses = List.copyOf(group.getValue());
+            if (!parents.add(parent.id()) || witnesses.isEmpty()) {
+                throw new IllegalArgumentException("expected unique parents with mandatory children");
+            }
+            AdmissionLanes.validateEnvelope(parent, witnesses);
+            for (var child : witnesses) {
+                var prior = children.putIfAbsent(child.policy().id(), child);
+                if (prior != null && !prior.equals(child)) {
+                    throw new IllegalArgumentException("conflicting child definition: " + child.policy().id());
+                }
+            }
+        }
         synchronized (policies) {
-            if (policies.containsKey(parent.id()) || virtualParents.contains(parent.id())) {
-                throw new IllegalArgumentException("aggregate ID must be new and exclusive: " + parent.id());
+            var ids = new HashSet<>(children.keySet());
+            physical.forEach(policy -> ids.add(policy.id()));
+            int count = ids.size() + parents.size();
+            ids.addAll(parents);
+            if (ids.size() != count
+                    || ids.stream().anyMatch(id -> policies.containsKey(id) || virtualParents.contains(id))) {
+                throw new IllegalArgumentException("aggregate and child IDs must be new and disjoint");
             }
-            int count = 1;
-            for (var child : children) {
-                if (child == null) {
-                    continue;
-                }
-                String id = child.policy().id();
-                if (policies.containsKey(id) || virtualParents.contains(id)) {
-                    throw new IllegalArgumentException("child ID must be new and exclusive: " + id);
-                }
-                count++;
-            }
-            if (count > maxPolicies - policies.size() - virtualParents.size()) {
+            if (ids.size() > maxPolicies - policies.size() - virtualParents.size()) {
                 throw new IllegalArgumentException("maximum number of policies exceeded");
             }
-            virtualParents.add(parent.id());
-            for (var child : children) {
-                if (child == null) {
-                    continue;
-                }
-                policies.put(child.policy().id(), child.policy());
-                closedChildren.put(child.policy().id(), child.canonicalKeyHash());
-            }
+            virtualParents.addAll(parents);
+            physical.forEach(policy -> policies.put(policy.id(), policy));
+            children.forEach((id, child) -> {
+                policies.put(id, child.policy());
+                closedChildren.put(id, child.canonicalKeyHash());
+            });
         }
     }
 
@@ -1023,7 +1056,11 @@ public final class RatebraidLimiter {
                     origin = emptyStartEpoch.get();
                 }
                 long elapsed = Math.max(0L, now - origin);
-                debt = fixed.cap() - FixedPointQuota.earned(elapsed, fixed.rate(), 0, fixed.cap());
+                debt = fixed.cap();
+                if (elapsed > 0) {
+                    // Advance from the common origin so lazy stripes retain fractional refill.
+                    ledger.advanceFixed(origin, fixed, debt);
+                }
             }
         }
         ledger.advanceFixed(now, fixed, debt);
@@ -1196,7 +1233,7 @@ public final class RatebraidLimiter {
             return this;
         }
 
-        /** Experimental exact nano-permit ledger; leased generations start empty. */
+        /** Opt in to integer nano-permit accounting. Leased generations start empty. */
         public Builder withConservationLedger() {
             conservationLedger = true;
             return this;

@@ -70,6 +70,9 @@ final class FixedPointQuota {
         if (rate == 0) {
             return Long.MAX_VALUE;
         }
+        if (missing <= ONE) {
+            return retryPermit(missing, 0, rate);
+        }
         long whole = missing / rate;
         if (whole > Long.MAX_VALUE / ONE) {
             return Long.MAX_VALUE;
@@ -78,6 +81,19 @@ final class FixedPointQuota {
         long tail = fraction == 0 ? 0 : ONE - proportional(ONE, rate - fraction, rate);
         long base = whole * ONE;
         return base > Long.MAX_VALUE - tail ? Long.MAX_VALUE : Math.max(1L, base + tail);
+    }
+
+    /**
+     * One additional permit can exceed an intact grant by at most ONE
+     * nano-permits. The exact deficit, including the signed difference
+     * between residues, therefore fits in a long even at the slowest rate.
+     * Requires a positive rate and a normalized debt no greater than cap.
+     */
+    static long retryPermit(long missing, long residueDelta, long rate) {
+        if (missing < 0 || (missing == 0 && residueDelta <= 0)) {
+            return 0;
+        }
+        return 1 + (missing * ONE + residueDelta - 1) / rate;
     }
 
     private FixedPointQuota() {

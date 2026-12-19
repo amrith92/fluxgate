@@ -668,6 +668,28 @@ public final class LocalPermitEscrow {
         }
     }
 
+    // Read-only projection for the sequential migration replay. No admission-path hooks.
+    record Balance(long credit, long last, long rate, long cap, long remainder, long samples) {
+    }
+
+    Balance[] balances() {
+        lockAll();
+        try {
+            var result = new Balance[shards.length * rates.length];
+            int i = 0;
+            for (var shard : shards) {
+                for (int b = 0; b < rates.length; b++) {
+                    result[i++] = new Balance(shard.credit[b], shard.last[b],
+                            shard.rateWhole[b] * ONE + shard.rateFraction[b], shard.cap[b],
+                            shard.remainder[b], shard.samples[b]);
+                }
+            }
+            return result;
+        } finally {
+            unlockAll();
+        }
+    }
+
     public Stats stats() {
         lockAll();
         try {

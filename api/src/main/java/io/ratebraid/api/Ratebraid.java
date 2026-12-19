@@ -41,12 +41,16 @@ public final class Ratebraid {
 
         this.policySet = compiled;
         RatebraidLimiter.Builder engineBuilder = RatebraidLimiter.builder()
-                .withPolicySet(compiled)
                 .withShardCapacity(builder.shardCapacity)
                 .withSketch(builder.sketchDepth, builder.sketchWidth)
                 .withRotationPeriod(builder.rotationPeriod)
                 .withEmptyStart(builder.emptyOnStart)
                 .withMaxPolicies(builder.maxPolicies);
+        if (builder.eliminateBudgets) {
+            engineBuilder.withPolicies(List.of());
+        } else {
+            engineBuilder.withPolicySet(compiled);
+        }
         if (builder.leasedQuota) {
             engineBuilder.withLeasedQuotaShare(builder.quotaShare);
         } else {
@@ -62,7 +66,8 @@ public final class Ratebraid {
                     builder.minimumBurstPerWorker);
         }
         this.limiter = engineBuilder.build();
-        this.admissionPlan = compiled.admissionPlan(limiter, hasher);
+        this.admissionPlan = builder.eliminateBudgets
+                ? compiled.optimizedAdmissionPlan(limiter, hasher) : compiled.admissionPlan(limiter, hasher);
     }
 
     public RateLimitResult check(RequestContext ctx) {
@@ -112,6 +117,11 @@ public final class Ratebraid {
         return policySet.evaluate(context);
     }
 
+    /** Logical policies retained for evaluation but absent from the physical plan. */
+    public java.util.Set<String> eliminatedPolicyIds() {
+        return admissionPlan.eliminatedPolicyIds();
+    }
+
     public RatebraidLimiter limiter() {
         return limiter;
     }
@@ -158,6 +168,7 @@ public final class Ratebraid {
         private long escrowReclaim;
         private boolean adaptiveEscrow;
         private boolean conservationLedger;
+        private boolean eliminateBudgets;
         private boolean conservationEscrow;
         private long minimumBurstPerWorker = 8;
         private int maxPolicies = 32;
@@ -236,7 +247,16 @@ public final class Ratebraid {
             return this;
         }
 
-        /** Experimental exact nano-permit debt ledger. */
+        /**
+         * Enable exact accounting and compile out proven redundant YAML aggregate budgets.
+         * Dynamic grants, escrow and unproven scopes retain their physical budgets.
+         */
+        public Builder withBudgetElimination() {
+            eliminateBudgets = true;
+            return withConservationLedger();
+        }
+
+        /** Opt in to integer nano-permit accounting. Leased generations start empty. */
         public Builder withConservationLedger() {
             conservationLedger = true;
             return this;
