@@ -90,12 +90,25 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
             this.hasher = hasher;
             this.entries = new Entry[policies.size()];
             for (int i = 0; i < entries.length; i++) {
-                entries[i] = new Entry(policies.get(i), hasher);
+                Entry entry = new Entry(policies.get(i), hasher);
+                entries[i] = entry;
+                // Establish the canonical aggregate before generic callers can
+                // create an incompatible ledger. Unseen dynamic keys remain keyed.
+                if (limiter.localEscrowEnabled() && (entry.aggregateScope || entry.scopes == null)) {
+                    entry.budget = limiter.bindPinned(entry.policy, entry.aggregate);
+                }
             }
         }
 
         public AdmissionSession newSession() {
-            return new AdmissionSession(this);
+            return new AdmissionSession(this, -1);
+        }
+
+        public AdmissionSession newSession(int worker) {
+            if (worker < 0) {
+                throw new IllegalArgumentException("invalid local escrow worker");
+            }
+            return new AdmissionSession(this, worker);
         }
     }
 
@@ -172,10 +185,10 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
         private final FluxGateLimiter.AdmissionBatch batch;
         private boolean busy;
 
-        private AdmissionSession(AdmissionPlan plan) {
+        private AdmissionSession(AdmissionPlan plan, int worker) {
             this.plan = plan;
             this.hasher = new ScopeHash.Session(plan.hasher);
-            this.batch = plan.limiter.newBatch();
+            this.batch = worker < 0 ? plan.limiter.newBatch() : plan.limiter.newBatch(worker);
         }
 
         public long checkNanos(PolicyContext context, long nowNanos) {

@@ -2,6 +2,7 @@ package io.fluxgate.api;
 
 import io.fluxgate.core.adaptive.StaticQuotaPlan;
 import io.fluxgate.core.policy.CompiledPolicySet;
+import io.fluxgate.core.policy.KeyBuilder;
 import io.fluxgate.core.policy.LimitPolicy;
 import io.fluxgate.core.policy.PolicyContext;
 import org.junit.jupiter.api.Test;
@@ -150,6 +151,25 @@ class FluxGateBuilderTest {
             assertThat(session.checkNanos(trusted, 0)).isZero();
         }
         assertThat(session.checkNanos(trusted, 0)).isPositive();
+    }
+
+    @Test
+    void optInEscrowEagerlyBindsCompiledAggregateAndSupportsWorkerSession() {
+        var policy = new LimitPolicy("aggregate", 1_000_000_000, 100, 60);
+        var gate = FluxGate.builder().withPolicies(List.of(policy)).withSecret("escrow-test")
+                .withLocalEscrow(4, 16, true).build();
+        long key = KeyBuilder.of().policy(policy.id()).buildHash("escrow-test");
+        assertThat(gate.limiter().localEscrowEnabled()).isTrue();
+        assertThat(gate.limiter().bind(policy).isPinned(key)).isTrue();
+        var session = gate.newAdmissionSession(3);
+        var context = new PolicyContext("192.0.2.1", "/", Map.of());
+        assertThat(session.checkNanos(context, 0)).isZero();
+        assertThat(gate.checkNanos(new SimpleContext("192.0.2.1", "/"))).isZero();
+        assertThat(gate.limiter().escrowStats().fastAllowed()
+                + gate.limiter().escrowStats().slowAllowed()).isEqualTo(2);
+        assertThrows(IllegalArgumentException.class, () -> gate.newAdmissionSession(4));
+        assertThrows(IllegalArgumentException.class, () -> gate.newAdmissionSession(-1));
+        assertThat(FluxGate.builder().build().limiter().localEscrowEnabled()).isFalse();
     }
 
     private record SimpleContext(String ip, String route) implements FluxGate.RequestContext {

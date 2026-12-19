@@ -10,6 +10,8 @@ import io.fluxgate.core.policy.CompiledPolicySet;
 import io.fluxgate.core.policy.LimitPolicy;
 import io.fluxgate.core.policy.PolicyCompiler;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collection;
@@ -19,6 +21,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
 /**
  * Local rate limiter. Admission is atomic across all bindings of a request.
@@ -39,6 +42,8 @@ public final class FluxGateLimiter {
     private final int pinnedWaitSpins;
     private final Duration observationWindow;
     private final boolean emptyOnStart;
+    private final LocalPermitEscrow escrow;
+    private final long minimumEscrowBurst;
     private final AtomicReference<Long> emptyStartEpoch = new AtomicReference<>();
 
     public FluxGateLimiter(Builder builder) {
@@ -58,6 +63,10 @@ public final class FluxGateLimiter {
         limitScaler = Objects.requireNonNull(builder.limitScaler);
         allocation = new QuotaAllocation(builder.quotaShare, builder.leasedQuota);
         emptyOnStart = builder.emptyOnStart;
+        minimumEscrowBurst = builder.escrowWorkers * builder.minimumBurstPerWorker;
+        escrow = builder.escrowWorkers == 0 ? null : new LocalPermitEscrow(builder.escrowWorkers,
+                builder.escrowReclaim, builder.adaptiveEscrow, maxPolicies, builder.escrowClock,
+                observationWindow.toNanos());
         builder.policies.forEach(this::registerPolicy);
     }
 
@@ -71,12 +80,15 @@ public final class FluxGateLimiter {
     }
 
     private long checkNanos(long keyHash, PolicyLedger policyLedger, long nowNanos) {
+        if (policyLedger.isEscrowKey(keyHash)) {
+            return checkEscrowSingle(policyLedger, escrow.currentWorker());
+        }
         PermitLedger ledger = policyLedger.forKey(keyHash);
         ledger.acquire();
         long retry;
         long effectiveNow;
         try {
-            effectiveNow = ledger.effectiveNow(nowNanos);
+            effectiveNow = ledger.effectiveNow(escrow == null ? nowNanos : escrow.now());
             var grant = allocation.snapshot(effectiveNow);
             double rate = grant.generation() == -1L ? policyLedger.staticRate
                     : limitScaler.scale(policyLedger.policy.limitPerSecond(), grant.share());
@@ -94,6 +106,72 @@ public final class FluxGateLimiter {
         }
         record(retry, estimator.recordLocalPermits(1L, effectiveNow));
         return retry;
+    }
+
+    private long checkEscrowSingle(PolicyLedger policy, int worker) {
+        long retry;
+        long now;
+        escrow.lockWorker(worker);
+        try {
+            now = escrow.now();
+            var grant = allocation.snapshot(now);
+            retry = escrow.current(policy.escrowIndex, grant.generation())
+                    ? escrow.prepareLocal(worker, policy.escrowIndex, now) : LocalPermitEscrow.NEED_GLOBAL;
+            if (retry == 0) {
+                escrow.commitLocal(worker, policy.escrowIndex, now);
+            }
+            if (retry != LocalPermitEscrow.NEED_GLOBAL) {
+                escrow.record(worker, false, retry, retry > 0);
+            }
+        } finally {
+            escrow.unlockWorker(worker);
+        }
+        if (retry == LocalPermitEscrow.NEED_GLOBAL) {
+            escrow.lockAll();
+            try {
+                now = escrow.now();
+                var grant = allocation.snapshot(now);
+                ensureEscrowGrant(policy, grant, now);
+                retry = escrow.prepareGlobal(policy.escrowIndex, now);
+                if (retry == 0) {
+                    escrow.commitGlobal(worker, policy.escrowIndex, now);
+                }
+                escrow.record(worker, true, retry, false);
+            } finally {
+                escrow.unlockAll();
+            }
+        }
+        record(retry, estimator.recordLocalPermits(1L, now));
+        return retry;
+    }
+
+    /** Under all escrow locks. Exact conservative fixed-point regional allocation. */
+    private void ensureEscrowGrant(PolicyLedger policy, QuotaAllocation.Snapshot grant, long now) {
+        if (escrow.current(policy.escrowIndex, grant.generation())) {
+            return;
+        }
+        BigDecimal share = new BigDecimal(grant.share());
+        long rate = new BigDecimal(policy.policy.limitPerSecond()).multiply(share).movePointRight(9)
+                .setScale(0, RoundingMode.DOWN).longValueExact();
+        long burst = escrowBurst(policy.policy, grant.share()) * LocalPermitEscrow.ONE;
+        escrow.configure(policy.escrowIndex, rate, burst, grant.generation(), now);
+    }
+
+    private static long escrowBurst(LimitPolicy policy, double share) {
+        return BigDecimal.valueOf((long) Math.floor(policy.burstTokens())).multiply(new BigDecimal(share))
+                .setScale(0, RoundingMode.DOWN).longValueExact();
+    }
+
+    /** Opt-in diagnostics, not a request-path operation. */
+    public LocalPermitEscrow.Stats escrowStats() {
+        if (escrow == null) {
+            throw new IllegalStateException("local escrow is not enabled");
+        }
+        return escrow.stats();
+    }
+
+    public boolean localEscrowEnabled() {
+        return escrow != null;
     }
 
     private static RateLimitOutcome outcome(long retry) {
@@ -131,6 +209,10 @@ public final class FluxGateLimiter {
         public boolean isPinned(long keyHash) {
             return ledger.stripe(keyHash) == -1;
         }
+
+        public boolean isEscrowed(long keyHash) {
+            return ledger.isEscrowKey(keyHash);
+        }
     }
 
     /** The committed alternative, if any, in a successful batch. */
@@ -138,14 +220,23 @@ public final class FluxGateLimiter {
 
     /** Caller-owned reusable transaction; not safe for concurrent use. */
     public AdmissionBatch newBatch() {
-        return new AdmissionBatch();
+        return new AdmissionBatch(-1);
+    }
+
+    /** Optional explicit worker affinity for an exclusively owned reusable batch. */
+    public AdmissionBatch newBatch(int worker) {
+        if (escrow == null || worker < 0 || worker >= escrow.workerCount()) {
+            throw new IllegalArgumentException("invalid local escrow worker");
+        }
+        return new AdmissionBatch(worker);
     }
 
     public final class AdmissionBatch {
-        private final Workspace workspace = new Workspace();
+        private final Workspace workspace;
         private AdmissionChoice lastChoice = AdmissionChoice.NONE;
 
-        private AdmissionBatch() {
+        private AdmissionBatch(int worker) {
+            workspace = new Workspace(worker);
         }
 
         public void add(Budget budget, long keyHash) {
@@ -247,7 +338,11 @@ public final class FluxGateLimiter {
         }
         Target[] targets = workspace.targets;
         if (count == 1) {
-            return checkNanos(targets[0].key, targets[0].policyLedger, nowNanos);
+            Target target = targets[0];
+            if (target.escrowIndex >= 0) {
+                return checkEscrowSingle(target.policyLedger, workerFor(workspace));
+            }
+            return checkNanos(target.key, target.policyLedger, nowNanos);
         }
         // Sort only active entries: insertion sort for common small compositions,
         // library sort for unusually broad requests. Repeated targets debit once.
@@ -277,14 +372,17 @@ public final class FluxGateLimiter {
         // out of the shared aggregate's critical section and reuse the addresses at commit.
         for (int i = 0; i < count; i++) {
             Target target = targets[i];
-            if (i == 0 || !target.sameKey(targets[i - 1])) {
+            if (target.ledger != null && (i == 0 || !target.sameKey(targets[i - 1]))) {
                 target.probe.resetCells();
                 target.ledger.precompute(target.key, target.probe);
             }
         }
+        if (workspace.hasEscrow) {
+            return checkEscrowWorkspace(workspace);
+        }
         acquireTargets(targets, count);
         PermitLedger previous;
-        long effectiveNow = nowNanos;
+        long effectiveNow = escrow == null ? nowNanos : escrow.now();
         long retry = 0L;
         long preferredRetry = 0L;
         long overflowRetry = 0L;
@@ -343,6 +441,197 @@ public final class FluxGateLimiter {
         return retry;
     }
 
+    private int workerFor(Workspace workspace) {
+        return workspace.worker < 0 ? escrow.currentWorker() : workspace.worker;
+    }
+
+    private long checkEscrowWorkspace(Workspace workspace) {
+        int worker = workerFor(workspace);
+        Target[] targets = workspace.targets;
+        int count = workspace.count;
+        // Escrow locks are the first rank; conventional locks follow in their
+        // existing canonical order. Never upgrade a held worker lock to all.
+        if (workspace.hasConventional) {
+            acquireMixed(targets, count, worker, false);
+        } else {
+            escrow.lockWorker(worker);
+        }
+        long retry;
+        try {
+            retry = attemptEscrowWorkspace(workspace, worker, false);
+            if (retry != LocalPermitEscrow.NEED_GLOBAL) {
+                escrow.record(worker, false, retry, workspace.cachedDenial);
+            }
+        } finally {
+            if (workspace.hasConventional) {
+                releaseTargets(targets, count);
+            }
+            escrow.unlockWorker(worker);
+        }
+        if (retry == LocalPermitEscrow.NEED_GLOBAL) {
+            if (workspace.hasConventional) {
+                acquireMixed(targets, count, worker, true);
+            } else {
+                escrow.lockAll();
+            }
+            try {
+                retry = attemptEscrowWorkspace(workspace, worker, true);
+                escrow.record(worker, true, retry, false);
+            } finally {
+                if (workspace.hasConventional) {
+                    releaseTargets(targets, count);
+                }
+                escrow.unlockAll();
+            }
+        }
+        record(retry, estimator.recordLocalPermits(1L, workspace.effectiveNow));
+        return retry;
+    }
+
+    private void acquireMixed(Target[] targets, int count, int worker, boolean global) {
+        // Avoid convoying a worker or the entire pool while a keyed stripe is
+        // occupied. Bound retries; blocking in total rank order is the fallback.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (global) {
+                escrow.lockAll();
+            } else {
+                escrow.lockWorker(worker);
+            }
+            PermitLedger previous = null;
+            int i = 0;
+            for (; i < count; i++) {
+                PermitLedger ledger = targets[i].ledger;
+                if (ledger == null || ledger == previous) {
+                    continue;
+                }
+                if (!ledger.lock.tryLock()) {
+                    break;
+                }
+                previous = ledger;
+            }
+            if (i == count) {
+                return;
+            }
+            releaseTargets(targets, i);
+            if (global) {
+                escrow.unlockAll();
+            } else {
+                escrow.unlockWorker(worker);
+            }
+            Thread.onSpinWait();
+        }
+        if (global) {
+            escrow.lockAll();
+        } else {
+            escrow.lockWorker(worker);
+        }
+        acquireTargets(targets, count);
+    }
+
+    private long attemptEscrowWorkspace(Workspace workspace, int worker, boolean global) {
+        Target[] targets = workspace.targets;
+        int count = workspace.count;
+        long now = escrow.now();
+        if (workspace.hasConventional) {
+            for (int i = 0; i < count; i++) {
+                if (targets[i].ledger != null) {
+                    now = targets[i].ledger.effectiveNow(now);
+                }
+            }
+        }
+        workspace.effectiveNow = now;
+        workspace.cachedDenial = false;
+        var grant = allocation.snapshot(now);
+        long mandatory = 0;
+        long preferred = 0;
+        long overflow = 0;
+        boolean unresolved = false;
+        boolean preferredCached = false;
+        boolean overflowCached = false;
+        PermitLedger previous = null;
+        double rate = 0;
+        double burst = 0;
+        for (int i = 0; i < count; i++) {
+            Target target = targets[i];
+            if (i > 0 && target.sameKey(targets[i - 1])) {
+                continue;
+            }
+            long retry;
+            if (target.escrowIndex >= 0) {
+                if (global) {
+                    ensureEscrowGrant(target.policyLedger, grant, now);
+                    retry = escrow.prepareGlobal(target.escrowIndex, now);
+                } else if (escrow.current(target.escrowIndex, grant.generation())) {
+                    retry = escrow.prepareLocal(worker, target.escrowIndex, now);
+                } else {
+                    retry = LocalPermitEscrow.NEED_GLOBAL;
+                }
+            } else {
+                if (previous != target.ledger) {
+                    LimitPolicy policy = target.policyLedger.policy;
+                    rate = grant.generation() == -1L ? target.policyLedger.staticRate
+                            : limitScaler.scale(policy.limitPerSecond(), grant.share());
+                    burst = grant.generation() == -1L ? target.policyLedger.staticBurst
+                            : allocatedBurst(policy, grant.share());
+                    target.ledger.advance(now, rate, grant.generation(),
+                            initialDebt(target.ledger, policy, grant, now, rate));
+                    previous = target.ledger;
+                }
+                retry = target.ledger.prepare(target.key, rate, burst, target.probe);
+            }
+            if (target.role == 0) {
+                if (retry == LocalPermitEscrow.NEED_GLOBAL) {
+                    unresolved = true;
+                } else {
+                    mandatory = Math.max(mandatory, retry);
+                    workspace.cachedDenial |= !global && target.escrowIndex >= 0 && retry > 0;
+                }
+            } else if (target.role == 1) {
+                preferred = retry;
+                preferredCached = !global && target.escrowIndex >= 0 && retry > 0;
+            } else {
+                overflow = retry;
+                overflowCached = !global && target.escrowIndex >= 0 && retry > 0;
+            }
+        }
+        // A positive mandatory result already proves rejection. Otherwise
+        // resolve every mandatory miss and preserve global preferred precedence.
+        if (mandatory > 0) {
+            if (workspace.alternative && preferred >= 0 && overflow >= 0) {
+                mandatory = Math.max(mandatory, Math.min(preferred, overflow));
+            }
+            return mandatory;
+        }
+        if (unresolved || (workspace.alternative && (preferred == LocalPermitEscrow.NEED_GLOBAL
+                || (preferred > 0 && overflow == LocalPermitEscrow.NEED_GLOBAL)))) {
+            return LocalPermitEscrow.NEED_GLOBAL;
+        }
+        if (workspace.alternative && preferred > 0 && overflow > 0) {
+            workspace.cachedDenial = preferredCached || overflowCached;
+            return Math.min(preferred, overflow);
+        }
+        int selected = preferred == 0 ? 1 : 2;
+        for (int i = 0; i < count; i++) {
+            Target target = targets[i];
+            if ((target.role == 0 || target.role == selected)
+                    && (i == 0 || !target.sameKey(targets[i - 1]))) {
+                if (target.escrowIndex >= 0) {
+                    if (global) {
+                        escrow.commitGlobal(worker, target.escrowIndex, now);
+                    } else {
+                        escrow.commitLocal(worker, target.escrowIndex, now);
+                    }
+                } else {
+                    target.ledger.commit(target.key, target.probe);
+                }
+            }
+        }
+        if (workspace.alternative) {
+            workspace.choice = selected == 1 ? AdmissionChoice.PREFERRED : AdmissionChoice.OVERFLOW;
+        }
+        return 0;
+    }
+
     private static void acquireTargets(Target[] targets, int count) {
         // The first lock may wait without holding anything. If a later stripe is
         // busy, release the acquired prefix instead of convoying a shared root.
@@ -353,7 +642,7 @@ public final class FluxGateLimiter {
             int i = 0;
             for (; i < count; i++) {
                 PermitLedger ledger = targets[i].ledger;
-                if (ledger == previous) {
+                if (ledger == null || ledger == previous) {
                     continue;
                 }
                 if (previous == null) {
@@ -372,7 +661,7 @@ public final class FluxGateLimiter {
         PermitLedger previous = null;
         for (int i = 0; i < count; i++) {
             PermitLedger ledger = targets[i].ledger;
-            if (ledger != previous) {
+            if (ledger != null && ledger != previous) {
                 ledger.acquireComposite();
                 previous = ledger;
             }
@@ -383,7 +672,7 @@ public final class FluxGateLimiter {
         PermitLedger previous = null;
         for (int i = count - 1; i >= 0; i--) {
             PermitLedger ledger = targets[i].ledger;
-            if (ledger != previous) {
+            if (ledger != null && ledger != previous) {
                 ledger.lock.unlock();
                 previous = ledger;
             }
@@ -407,10 +696,23 @@ public final class FluxGateLimiter {
 
     private static final class Workspace {
         private Target[] targets = createTargets(8);
+        private final int worker;
         private int count;
+        private boolean hasEscrow;
+        private boolean hasConventional;
+        private long effectiveNow;
+        private boolean cachedDenial;
         private boolean inUse;
         private boolean alternative;
         private AdmissionChoice choice = AdmissionChoice.NONE;
+
+        Workspace() {
+            this(-1);
+        }
+
+        Workspace(int worker) {
+            this.worker = worker;
+        }
 
         private static Target[] createTargets(int capacity) {
             Target[] result = new Target[capacity];
@@ -432,7 +734,10 @@ public final class FluxGateLimiter {
             target.policyLedger = policyLedger;
             target.stripe = policyLedger.stripe(key);
             target.key = key;
-            target.ledger = policyLedger.forStripe(target.stripe);
+            target.escrowIndex = target.stripe == -1 ? policyLedger.escrowIndex : -1;
+            hasEscrow |= target.escrowIndex >= 0;
+            hasConventional |= target.escrowIndex < 0;
+            target.ledger = target.escrowIndex >= 0 ? null : policyLedger.forStripe(target.stripe);
             target.role = role;
         }
 
@@ -442,6 +747,10 @@ public final class FluxGateLimiter {
                 targets[i].ledger = null;
             }
             count = 0;
+            hasEscrow = false;
+            hasConventional = false;
+            effectiveNow = 0;
+            cachedDenial = false;
             alternative = false;
             choice = AdmissionChoice.NONE;
             if (targets.length > 64) {
@@ -453,13 +762,14 @@ public final class FluxGateLimiter {
     private static final class Target {
         private PolicyLedger policyLedger;
         private int stripe;
+        private int escrowIndex;
         private int role;
         private long key;
         private PermitLedger ledger;
         private final PermitLedger.Probe probe = new PermitLedger.Probe();
 
         boolean sameKey(Target other) {
-            return ledger == other.ledger && key == other.key;
+            return policyLedger == other.policyLedger && key == other.key;
         }
     }
 
@@ -490,6 +800,8 @@ public final class FluxGateLimiter {
         private final LimitPolicy policy;
         private final int order;
         private final long pinnedKey;
+        private final boolean hasPinned;
+        private final int escrowIndex;
         private final PermitLedger pinned;
         private final double staticRate;
         private final double staticBurst;
@@ -499,15 +811,34 @@ public final class FluxGateLimiter {
             this.policy = policy;
             this.order = order;
             this.pinnedKey = pinnedKey == null ? 0L : pinnedKey;
-            pinned = pinnedKey == null ? null : new PermitLedger(owner.observationWindow, owner.pinnedWaitSpins);
+            hasPinned = pinnedKey != null;
+            // Small burst pools lose meaningful goodput when their capacity is
+            // split; keep the existing exact shared scalar for them. Selection is
+            // immutable for the budget's lifetime (including lease changes).
+            escrowIndex = hasPinned && owner.escrow != null
+                    && escrowBurst(policy, owner.allocation.ceiling()) >= owner.minimumEscrowBurst ? order : -1;
+            pinned = hasPinned && escrowIndex < 0
+                    ? new PermitLedger(owner.observationWindow, owner.pinnedWaitSpins) : null;
             staticRate = owner.limitScaler.scale(policy.limitPerSecond(), owner.allocation.ceiling());
             staticBurst = allocatedBurst(policy, owner.allocation.ceiling());
             stripeCount = Integer.highestOneBit(Math.min(64, Math.min(owner.width, Math.max(1, owner.capacity / 16))));
             // A pure aggregate never allocates sketch arrays. If a caller later
             // uses another key in this policy, create the ordinary stripes once.
-            if (pinned == null) {
+            if (!hasPinned) {
                 shards = createShards();
+            } else if (escrowIndex >= 0) {
+                owner.escrow.lockAll();
+                try {
+                    long now = owner.escrow.now();
+                    owner.ensureEscrowGrant(this, owner.allocation.snapshot(now), now);
+                } finally {
+                    owner.escrow.unlockAll();
+                }
             }
+        }
+
+        boolean isEscrowKey(long key) {
+            return escrowIndex >= 0 && key == pinnedKey;
         }
 
         private PermitLedger[] createShards() {
@@ -521,7 +852,7 @@ public final class FluxGateLimiter {
         }
 
         int stripe(long key) {
-            if (pinned != null && pinnedKey == key) {
+            if (hasPinned && pinnedKey == key) {
                 return -1;
             }
             long h = (key ^ (key >>> 33)) * 0xff51afd7ed558ccdL;
@@ -662,6 +993,9 @@ public final class FluxGateLimiter {
 
     public boolean isHot(long keyHash) {
         for (PolicyLedger policyLedger : ledgers.values()) {
+            if (policyLedger.isEscrowKey(keyHash) && escrow.isHot(policyLedger.escrowIndex)) {
+                return true;
+            }
             PermitLedger ledger = policyLedger.existingForKey(keyHash);
             if (ledger == null) {
                 continue;
@@ -681,6 +1015,9 @@ public final class FluxGateLimiter {
     public long sketchEstimate(long keyHash) {
         long estimate = 0;
         for (PolicyLedger policyLedger : ledgers.values()) {
+            if (policyLedger.isEscrowKey(keyHash)) {
+                estimate = Math.max(estimate, escrow.observations(policyLedger.escrowIndex));
+            }
             PermitLedger ledger = policyLedger.existingForKey(keyHash);
             if (ledger == null) {
                 continue;
@@ -717,6 +1054,11 @@ public final class FluxGateLimiter {
         private int sketchDepth = 4;
         private int sketchWidth = 1 << 16;
         private int pinnedWaitSpins;
+        private int escrowWorkers;
+        private long escrowReclaim;
+        private boolean adaptiveEscrow;
+        private long minimumBurstPerWorker = 8;
+        private LongSupplier escrowClock = System::nanoTime;
         private Duration rotationPeriod = Duration.ofSeconds(1);
         private Duration sliceWindow;
         private FluxGateMetrics metrics = FluxGateMetrics.noop();
@@ -738,6 +1080,35 @@ public final class FluxGateLimiter {
                 throw new IllegalArgumentException("pinned wait spins must be between 0 and 1024");
             }
             pinnedWaitSpins = spins;
+            return this;
+        }
+
+        /**
+         * Opt in to escrow for pinned aggregate keys, with atomic mixed keyed
+         * compositions. Uses the limiter's monotonic clock at admission (not
+         * caller-supplied timestamps); grants and aggregates start empty.
+         */
+        public Builder withLocalEscrow(int workers, long reclaimTokens, boolean adaptive) {
+            return withLocalEscrow(workers, reclaimTokens, adaptive, 8);
+        }
+
+        /** A zero minimum explicitly opts tiny bursts into conservative split escrow. */
+        public Builder withLocalEscrow(int workers, long reclaimTokens, boolean adaptive,
+                                       long minimumBurstPerWorker) {
+            if (workers < 1 || workers > LocalPermitEscrow.MAX_SHARDS
+                    || reclaimTokens < 0 || reclaimTokens > LocalPermitEscrow.ONE
+                    || minimumBurstPerWorker < 0 || minimumBurstPerWorker > LocalPermitEscrow.ONE) {
+                throw new IllegalArgumentException("invalid local escrow configuration");
+            }
+            escrowWorkers = workers;
+            escrowReclaim = reclaimTokens;
+            adaptiveEscrow = adaptive;
+            this.minimumBurstPerWorker = minimumBurstPerWorker;
+            return this;
+        }
+
+        Builder withEscrowClock(LongSupplier clock) {
+            escrowClock = Objects.requireNonNull(clock);
             return this;
         }
 

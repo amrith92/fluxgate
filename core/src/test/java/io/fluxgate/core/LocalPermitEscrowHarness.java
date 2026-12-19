@@ -156,27 +156,29 @@ public final class LocalPermitEscrowHarness {
     static void randomEnvelope() {
         long offered = 0;
         long accepted = 0;
-        for (int shards : new int[]{1, 3, 8, 64}) {
-            for (int chunk : new int[]{0, 8}) {
-                var clock = new AtomicLong();
-                var defs = List.of(budget("a", 1000, 60), budget("b", 317, 13), budget("c", 31, 2));
-                var pool = new LocalPermitEscrow(shards, chunk, defs, clock::get);
-                var plans = new LocalPermitEscrow.Composition[]{pool.compose("a"), pool.compose("a", "b"),
-                    pool.compose("a", "c"), pool.compose("b", "c"), pool.compose("a", "b", "c")};
-                int[][] charged = {{0}, {0, 1}, {0, 2}, {1, 2}, {0, 1, 2}};
-                var oracle = new Oracle(defs);
-                var random = new Random(39L + shards);
-                for (int i = 0; i < 50_000; i++) {
-                    long elapsed = i % 511 == 0 ? 500_000_000L : random.nextInt(4_000_000);
-                    long now = clock.addAndGet(elapsed);
-                    // Skew 90% traffic to one worker, switch hot worker over time.
-                    int worker = random.nextInt(10) < 9 ? i / 8192 % shards : random.nextInt(shards);
-                    int plan = random.nextInt(plans.length);
-                    oracle.advance(now);
-                    offered++;
-                    if (pool.worker(worker).tryAcquire(plans[plan])) {
-                        oracle.debit(charged[plan]);
-                        accepted++;
+        for (boolean adaptive : new boolean[]{false, true}) {
+            for (int shards : new int[]{1, 3, 8, 64}) {
+                for (int chunk : new int[]{0, 8}) {
+                    var clock = new AtomicLong();
+                    var defs = List.of(budget("a", 1000, 60), budget("b", 317, 13), budget("c", 31, 2));
+                    var pool = new LocalPermitEscrow(shards, chunk, adaptive, defs, clock::get);
+                    var plans = new LocalPermitEscrow.Composition[]{pool.compose("a"), pool.compose("a", "b"),
+                        pool.compose("a", "c"), pool.compose("b", "c"), pool.compose("a", "b", "c")};
+                    int[][] charged = {{0}, {0, 1}, {0, 2}, {1, 2}, {0, 1, 2}};
+                    var oracle = new Oracle(defs);
+                    var random = new Random(39L + shards);
+                    for (int i = 0; i < 50_000; i++) {
+                        long elapsed = i % 511 == 0 ? 500_000_000L : random.nextInt(4_000_000);
+                        long now = clock.addAndGet(elapsed);
+                        // Skew 90% traffic to one worker, switch hot worker over time.
+                        int worker = random.nextInt(10) < 9 ? i / 8192 % shards : random.nextInt(shards);
+                        int plan = random.nextInt(plans.length);
+                        oracle.advance(now);
+                        offered++;
+                        if (pool.worker(worker).tryAcquire(plans[plan])) {
+                            oracle.debit(charged[plan]);
+                            accepted++;
+                        }
                     }
                 }
             }
@@ -185,9 +187,14 @@ public final class LocalPermitEscrowHarness {
     }
 
     static void concurrentPhases() throws Exception {
+        concurrentPhases(false);
+        concurrentPhases(true);
+    }
+
+    private static void concurrentPhases(boolean adaptive) throws Exception {
         var clock = new AtomicLong();
         var defs = List.of(budget("root", 128, 32), budget("a", 64, 16), budget("b", 64, 16));
-        var pool = new LocalPermitEscrow(8, 3, defs, clock::get);
+        var pool = new LocalPermitEscrow(8, 3, adaptive, defs, clock::get);
         var a = pool.compose("root", "a");
         var b = pool.compose("root", "b");
         var oracle = new Oracle(defs);
@@ -220,7 +227,7 @@ public final class LocalPermitEscrowHarness {
                     }
                     total += count;
                 }
-                require(total == 32, "concurrent aggregate burst must be fully usable");
+                require(total >= (adaptive ? 30 : 32) && total <= 32, "concurrent aggregate burst utilization");
                 accepted += total;
             }
         } finally {
