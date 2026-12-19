@@ -3,6 +3,7 @@ package io.fluxgate.core.policy;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Objects;
 import javax.crypto.Mac;
 
 /** Pre-encoded invariant parts of the version-one canonical HMAC format. */
@@ -65,10 +66,10 @@ final class ScopeHash {
             case IP -> "ip:";
             case ROUTE -> "route:";
             case GEO -> "geo:";
-            case ATTRIBUTE -> "attribute:" + dimension.name();
-            case HEADER -> "header:" + dimension.name();
+            case ATTRIBUTE -> "attribute:" + Objects.requireNonNull(dimension.name());
+            case HEADER -> "header:" + Objects.requireNonNull(dimension.name());
             case ROUTE_GROUP -> "routeGroup:";
-            case MISSING -> "missing:" + dimension.name();
+            case MISSING -> "missing:" + Objects.requireNonNull(dimension.name());
             default -> throw new IllegalArgumentException("invalid dynamic dimension");
         };
     }
