@@ -51,7 +51,7 @@ matrix. `migration-integrated.csv` exercises the production batch API with
 the same input and the default small-burst fallback. Keep both files together
 when running the checker. The count-only comparison is standalone only.
 See [the definitions and proof scope](../../../docs/SYNCHRONIZATION.md).
-The last five fields track the conservation sample budget. They are zero
+The five fields from charges through observations track the conservation sample budget. They are zero
 placeholders for adaptive-16 because its controller has different rules.
 Older traffic, lane and JMH evidence above predates exact fractional anchors.
 
@@ -68,3 +68,11 @@ rows. A slot observation is separate from acquiring an exclusive lock.
 The held-out matrix runs with `-PescrowHoldout` and its checker takes
 `--holdout` after the migration CSV path. See the
 [gated comparison](../../../docs/SYNCHRONIZATION.md#one-coordinator-for-adaptive-16).
+
+The incremental comparison adds an eleventh replay mode and a fifth
+migration mode. The original 660 rows match every existing field.
+The new worker_visits column counts coordinator activity checks for
+incremental mode, including repeat visits. Zero for older modes means
+the incremental protocol was disabled. For adaptive-16 the comparable
+worker lock count during reclaim is workers × global_attempts. See
+[the new comparison](../../../docs/SYNCHRONIZATION.md#incremental-reconciliation).
