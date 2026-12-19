@@ -1,3 +1,3 @@
-rootProject.name = 'fluxgate'
+rootProject.name = 'ratebraid'
 
 include 'core', 'api', 'adapters:resilience4j', 'adapters:spring-boot-starter', 'examples', 'test', 'benchmarks'

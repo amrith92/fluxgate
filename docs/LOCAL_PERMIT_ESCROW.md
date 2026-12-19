@@ -8,7 +8,7 @@ moves *future* refill and burst ownership toward workers that admit work.
 It remains JVM-local: no quota service, network, background timer or gossip.
 
 ```java
-FluxGate gate = FluxGate.builder()
+Ratebraid gate = Ratebraid.builder()
         .withPolicySet(policies)
         .withStaticQuotaPlan(plan, "kr-0") // optional; standalone also works
         .withLocalEscrow(4, 16, true) // workers, reclaim batch, adaptive ownership

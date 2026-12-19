@@ -3,12 +3,12 @@
 > with accepted observations in a rotating window. Use the reference invariant harness
 > and a matched-window workload for accuracy. New measurements must precede performance claims.
 
-FluxGate benchmarks
+Ratebraid benchmarks
 ===================
 
 Purpose
 -------
-This module contains a small set of JMH micro-benchmarks that exercise the FluxGate limiter
+This module contains a small set of JMH micro-benchmarks that exercise the Ratebraid limiter
 hot/cold paths. The harness is designed to be:
 
 - Deterministic (seeded RNG) so runs are repeatable.

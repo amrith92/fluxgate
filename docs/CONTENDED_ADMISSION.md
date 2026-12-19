@@ -32,7 +32,7 @@ and no contention-based rejection.
 ## Admission lanes
 
 Use only an eligibility signal from trusted application context (e.g. validated
-continuity credential). FluxGate does not classify identities, issue credentials,
+continuity credential). Ratebraid does not classify identities, issue credentials,
 or infer eligibility from traffic volume. Reserve capacities are hard partitions,
 not adaptive allocations based on offered demand. The root aggregate and each
 mandatory source/account budget are always charged on successful admission.

@@ -1,2 +1,2 @@
-io.fluxgate.spring.boot.FluxGateAutoConfiguration
-io.fluxgate.spring.boot.FluxGateMvcAutoConfiguration
+io.ratebraid.spring.boot.RatebraidAutoConfiguration
+io.ratebraid.spring.boot.RatebraidMvcAutoConfiguration

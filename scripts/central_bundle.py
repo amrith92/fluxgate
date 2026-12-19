@@ -40,7 +40,7 @@ def bundle(staging, destination, group, prefix, version, verify_signatures=True)
                 raise ValueError(f"missing POM {tag}: {pom}")
         dependencies = set()
         for dep in root.findall("m:dependencies/m:dependency", NS):
-            if dep.findtext("m:groupId", namespaces=NS) in (group, "io.fluxgate"):
+            if dep.findtext("m:groupId", namespaces=NS) in (group, "io.ratebraid", "io.fluxgate"):
                 if dep.findtext("m:groupId", namespaces=NS) != group:
                     raise ValueError(f"stale internal group in {pom}")
                 if dep.findtext("m:version", namespaces=NS) != version:

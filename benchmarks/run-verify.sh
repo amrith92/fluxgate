@@ -91,8 +91,8 @@ run_benchmark() {
   # Ensure a structured verify JSON exists; if not, try to synthesize from log
   if [ ! -f "$verify_json" ]; then
     # Try parse existing log for verify line
-    if grep -q "fluxgate.benchmark.verify" "$tmp_out" 2>/dev/null; then
-      tail -n 200 "$tmp_out" | grep "fluxgate.benchmark.verify" | tail -n1 > /dev/null 2>&1 || true
+    if grep -q "ratebraid.benchmark.verify" "$tmp_out" 2>/dev/null; then
+      tail -n 200 "$tmp_out" | grep "ratebraid.benchmark.verify" | tail -n1 > /dev/null 2>&1 || true
       # reuse existing parse_verify_logs.py behaviour to write verify_json
       python3 "$ROOT_DIR/benchmarks/analysis/parse_verify_logs.py" || true
     fi

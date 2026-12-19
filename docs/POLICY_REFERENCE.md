@@ -97,5 +97,5 @@ budgets may remove isolation, so validate the complete composition. Partitioning
 does not detect fraud; a client qualifying for the protected class consumes its
 reserve. Idle capacity is not automatically lent between partition classes.
 
-Use `FluxGate.evaluatePolicies(context)` for diagnostics only: it neither admits
+Use `Ratebraid.evaluatePolicies(context)` for diagnostics only: it neither admits
 nor reserves tokens. For enforcement call `check` or `checkNanos` exactly once.

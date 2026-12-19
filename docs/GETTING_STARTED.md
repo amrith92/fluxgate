@@ -1,13 +1,13 @@
 # Getting started
 
-FluxGate is a Java 17+ **embedded admission-control library**. Instantiate it once per
+Ratebraid is a Java 17+ **embedded admission-control library**. Instantiate it once per
 application/independent quota owner. It does not start a server, create a remote quota
 store, or require a control plane. It protects work only if every relevant ingress path
 calls it before expensive operations.
 
 ## 1. Install
 
-From a checked-out FluxGate revision, using a JDK (not only a JRE):
+From a checked-out Ratebraid revision, using a JDK (not only a JRE):
 
 ```sh
 ./gradlew build
@@ -26,9 +26,9 @@ repositories {
     mavenCentral()
 }
 dependencies {
-    implementation 'io.github.amrith92:fluxgate-api:1.0.0-SNAPSHOT'
-    // Optional; not needed for plain FluxGate:
-    implementation 'io.github.amrith92:fluxgate-resilience4j:1.0.0-SNAPSHOT'
+    implementation 'io.github.amrith92:ratebraid-api:1.0.0-SNAPSHOT'
+    // Optional; not needed for plain Ratebraid:
+    implementation 'io.github.amrith92:ratebraid-resilience4j:1.0.0-SNAPSHOT'
 }
 ```
 
@@ -37,7 +37,7 @@ Maven consumer:
 ```xml
 <dependency>
   <groupId>io.github.amrith92</groupId>
-  <artifactId>fluxgate-api</artifactId>
+  <artifactId>ratebraid-api</artifactId>
   <version>1.0.0-SNAPSHOT</version>
 </dependency>
 ```
@@ -80,15 +80,15 @@ For path templates use a canonical route value agreed with the application.
 ## 3. Integrate
 
 ```java
-import io.fluxgate.api.FluxGate;
+import io.ratebraid.api.Ratebraid;
 import java.nio.file.Path;
 import java.util.Map;
 
 record Request(String ip, String route, Map<String, String> attributes)
-        implements FluxGate.RequestContext {}
+        implements Ratebraid.RequestContext {}
 
 final class Admission {
-    private final FluxGate gate = FluxGate.builder()
+    private final Ratebraid gate = Ratebraid.builder()
             .withConfig(Path.of("limits.yaml"))
             .build();
 

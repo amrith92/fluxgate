@@ -3,7 +3,7 @@
 [Instructive](https://github.com/richardstartin/instructive) is an experimental
 sampling profiler of compiled JVM instructions. It can complement JMH, JFR
 and async-profiler when investigating an already-identified CPU hotspot. It
-is not a runtime or build dependency of FluxGate.
+is not a runtime or build dependency of Ratebraid.
 
 Start with ordinary benchmark throughput, sampled latency and allocation
 profiles. Compare the same pinned build, JDK, heap and hardware across runs

@@ -2,7 +2,7 @@
 
 ## Know the boundary
 
-FluxGate performs local admission before expensive work. It is not a concurrency
+Ratebraid performs local admission before expensive work. It is not a concurrency
 limiter, queue, bot detector, WAF, load balancer or global consensus service.
 A successful admission spends a token even if the work fails. Cold-key collisions
 may cause conservative denial; deliberately choose the capacity, memory and
@@ -27,7 +27,7 @@ one stable unique identity per live process:
 ```java
 var plan = StaticQuotaPlan.weighted(Map.of("kr-0", 1L, "kr-1", 1L,
         "tw-0", 1L, "tw-1", 1L));
-var gate = FluxGate.builder().withConfig(Path.of("limits.yaml"))
+var gate = Ratebraid.builder().withConfig(Path.of("limits.yaml"))
         .withStaticQuotaPlan(plan, memberId).build();
 ```
 
@@ -104,7 +104,7 @@ Export periodic process-level deltas of
 snapshots are not a linearizable pair); reset deltas on process restart.
 `quotaShare(System.nanoTime())` is allocation, not demand.
 `stats().adaptiveDebugView()` is diagnostic demand telemetry. The core builder
-also accepts a `FluxGateMetrics` callback; callbacks must be fast,
+also accepts a `RatebraidMetrics` callback; callbacks must be fast,
 nonblocking and not throw. The facade currently uses default metrics.
 When enabled, `escrowStats()` exposes pool fast/slow counts and rebalances.
 See [escrow guide](LOCAL_PERMIT_ESCROW.md) for interpretation.

@@ -1,10 +1,13 @@
 > Historical baseline only: these measurements predate the hardening debt ledger.
 > They are not proof of its throughput, accuracy, or production readiness.
 
-# FluxGate Verification Benchmark Report
+# Ratebraid Verification Benchmark Report
+
+Historical measurements were captured before the project rename (then FluxGate);
+only the display name has been updated, not the measurements.
 
 ## Executive Overview
-This report documents the FluxGate verification benchmark executed on an Apple M1 Pro workstation equipped with 16 GB of unified memory. The workload ran on Java 21 Temurin (OpenJDK version 21.0.1 2023-10-17 LTS) using the OpenJDK Runtime Environment Temurin-21.0.1+12 and the OpenJDK 64-Bit Server VM Temurin-21.0.1+12 in mixed mode. All measurements were taken with a configuration that fixed the thread pool at eight threads, configured the shard capacity to sixty four, set the key space to ten thousand entries, and limited the JVM heap to one gigabyte. The goal of this document is to provide a defensible record of the benchmark inputs, results, and interpretations so that engineers can evaluate the limiter’s readiness with confidence.
+This report documents the Ratebraid verification benchmark executed on an Apple M1 Pro workstation equipped with 16 GB of unified memory. The workload ran on Java 21 Temurin (OpenJDK version 21.0.1 2023-10-17 LTS) using the OpenJDK Runtime Environment Temurin-21.0.1+12 and the OpenJDK 64-Bit Server VM Temurin-21.0.1+12 in mixed mode. All measurements were taken with a configuration that fixed the thread pool at eight threads, configured the shard capacity to sixty four, set the key space to ten thousand entries, and limited the JVM heap to one gigabyte. The goal of this document is to provide a defensible record of the benchmark inputs, results, and interpretations so that engineers can evaluate the limiter’s readiness with confidence.
 
 ## Test Environment
 The following table captures the machine profile and runtime versions for reproducibility.
@@ -36,7 +39,7 @@ All test runs adhered to the following configuration matrix, which is referenced
 
 ## Detailed Measurements and Insights
 ### Throughput and Latency (`verify_summary.csv`)
-The throughput and latency benchmarks confirm that FluxGate maintains microsecond-class responsiveness while sustaining multi-million operations per second throughput under the defined workload.
+The throughput and latency benchmarks confirm that Ratebraid maintains microsecond-class responsiveness while sustaining multi-million operations per second throughput under the defined workload.
 
 | Benchmark Mode                        | Observed Value                     | Derived Insight                                                                         |
 |--------------------------------------|------------------------------------|-----------------------------------------------------------------------------------------|
@@ -60,7 +63,7 @@ Per-seed analysis demonstrates deterministic behavior across distinct random see
 | 567890 | 271            | 1.000               | 0.9980                   | 0.0020 (0.20%)             | Highest accuracy reading with balanced resource use.  |
 
 ### Top-K Consistency (`verify_topk.csv`)
-Top-K verification establishes that FluxGate retains the intended hot set with minimal dispersion between promoted keys.
+Top-K verification establishes that Ratebraid retains the intended hot set with minimal dispersion between promoted keys.
 
 | Rank Band     | Observed Count Range | Spread            | Interpretation                                                   |
 |---------------|----------------------|-------------------|-----------------------------------------------------------------|
@@ -86,7 +89,7 @@ config:
   theme: neutral
 ---
 xychart-beta
-    title "FluxGate Latency Profile (Median)"
+    title "Ratebraid Latency Profile (Median)"
     x-axis "Benchmark Path" ["Hot Path", "Cold Path"]
     y-axis "Latency (ns/op)" 
     bar [380, 1700]
@@ -131,7 +134,7 @@ xychart-beta
 ```
 
 ## Consolidated Assessment
-FluxGate sustains 2.5 million operations per second on the hot path and 1.5 million on the cold path while holding median latencies at 380 nanoseconds and 1.7 microseconds respectively. Memory usage settles near 248 MB and remains free of leaks. Promotion precision persists at unity across every seed and the Tier B sketch reports less than one percent relative error, confirming estimator fidelity. Top-K counts remain uniform, and aggregate indicators show no spikes or adaptive latency events. These findings collectively confirm that the limiter is performing deterministically and within its service-level thresholds on Apple Silicon.
+Ratebraid sustains 2.5 million operations per second on the hot path and 1.5 million on the cold path while holding median latencies at 380 nanoseconds and 1.7 microseconds respectively. Memory usage settles near 248 MB and remains free of leaks. Promotion precision persists at unity across every seed and the Tier B sketch reports less than one percent relative error, confirming estimator fidelity. Top-K counts remain uniform, and aggregate indicators show no spikes or adaptive latency events. These findings collectively confirm that the limiter is performing deterministically and within its service-level thresholds on Apple Silicon.
 
 ## Recommendations for Further Validation
 A targeted follow-on campaign should include adaptive limiter exercises to populate the `adaptiveLatency*` metrics, thread scalability sweeps at 1, 8, 16, and 32 threads to empirically validate the projected linear scaling curve, and extended key-space tests (for example 100 000 keys) to chart memory growth. Exporting Prometheus metrics during these experiments will provide long-horizon visibility into steady-state throughput, promotion rates, and sketch accuracy, further strengthening operational confidence.

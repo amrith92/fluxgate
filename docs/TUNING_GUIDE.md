@@ -1,4 +1,4 @@
-# FluxGate tuning
+# Ratebraid tuning
 
 | Setting | Meaning |
 | --- | --- |

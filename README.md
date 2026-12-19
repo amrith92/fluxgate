@@ -1,8 +1,12 @@
-# FluxGate
+# Ratebraid
 
-FluxGate is an embedded Java 17+ rate limiter for high-cardinality traffic. It combines
+Ratebraid is an embedded Java 17+ rate limiter for high-cardinality traffic. It combines
 a bounded exact hot-key cache with a conservative approximate debt ledger for the long tail.
 Decisions are local to the JVM: no network or external datastore is required.
+
+Previously developed as FluxGate; Ratebraid is the new name before the first
+public stable release. See the [rename and migration guide](docs/RENAME.md)
+for development-snapshot compatibility and planned Maven coordinates.
 
 ## Documentation
 
@@ -35,13 +39,13 @@ Decisions are local to the JVM: no network or external datastore is required.
 ## Quick start
 
 ```java
-FluxGate limiter = FluxGate.builder()
+Ratebraid limiter = Ratebraid.builder()
         .withConfig(Path.of("config/limits.yaml"))
         .withSecret("replace-with-a-high-entropy-service-secret")
         .withShardCapacity(32_768)
         .build();
 
-FluxGate.RequestContext ctx = new FluxGate.RequestContext() {
+Ratebraid.RequestContext ctx = new Ratebraid.RequestContext() {
     public String ip() { return clientIp; }
     public String route() { return requestPath; }
     public Map<String, String> attributes() {
@@ -116,7 +120,7 @@ weight plan with unique, non-overlapping JVM member identities:
 ```java
 StaticQuotaPlan plan = StaticQuotaPlan.weighted(Map.of(
         "kr-0", 30L, "kr-1", 30L, "tw-0", 40L));
-FluxGate gate = FluxGate.builder()
+Ratebraid gate = Ratebraid.builder()
         .withPolicySet(policies)
         .withStaticQuotaPlan(plan, "kr-0")
         .build();
@@ -137,7 +141,7 @@ It is not required by either standalone or static-plan deployments.
 For adaptive grants without untrusted traffic controlling capacity:
 
 ```java
-FluxGate gate = FluxGate.builder()
+Ratebraid gate = Ratebraid.builder()
         .withPolicySet(policies)
         .withLeasedQuotaShare(0.25)
         .build();
@@ -191,7 +195,7 @@ trade-offs, and benchmark procedure.
 For contended aggregate budgets, opt into JVM-local worker credits:
 
 ```java
-FluxGate gate = FluxGate.builder().withPolicySet(policies)
+Ratebraid gate = Ratebraid.builder().withPolicySet(policies)
         .withLocalEscrow(4, 16, true).build();
 var session = gate.newAdmissionSession(workerIndex);
 ```
