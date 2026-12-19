@@ -263,7 +263,7 @@ public final class TrafficShapeExperiment {
             if (mode == Mode.BOUND_CORE) {
                 budgets = new FluxGateLimiter.Budget[POLICIES.size()];
                 for (int i = 0; i < budgets.length; i++) {
-                    budgets[i] = engine.bind(POLICIES.get(i));
+                    budgets[i] = i % 3 == 0 ? engine.bindPinned(POLICIES.get(i), 1L) : engine.bind(POLICIES.get(i));
                 }
                 batch = engine.newBatch();
                 session = null;

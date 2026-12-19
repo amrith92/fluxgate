@@ -103,6 +103,7 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
         private final LimitPolicy policy;
         private final ScopeHash[] scopes;
         private final long aggregate;
+        private final boolean aggregateScope;
         private final byte[] policyPair;
         private volatile FluxGateLimiter.Budget budget;
 
@@ -111,12 +112,14 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
             this.aggregate = KeyBuilder.of().policy(policy.id()).buildHash(hasher.newSession());
             this.policyPair = ScopeHash.pair("policy:", policy.id());
             if (policy.matcher() instanceof ScopedPolicyMatcher matcher) {
+                aggregateScope = matcher.dimensions().stream().anyMatch(d -> d.type() == KeyDimensionType.POLICY);
                 scopes = new ScopeHash[matcher.dimensions().size()];
                 for (int i = 0; i < scopes.length; i++) {
                     scopes[i] = new ScopeHash(policy.id(), matcher.dimensions().get(i), hasher);
                 }
             } else {
                 scopes = null;
+                aggregateScope = false;
             }
         }
 
@@ -153,7 +156,7 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
                 synchronized (this) {
                     current = budget;
                     if (current == null) {
-                        current = limiter.bind(policy);
+                        current = aggregateScope ? limiter.bindPinned(policy, aggregate) : limiter.bind(policy);
                         budget = current;
                     }
                 }

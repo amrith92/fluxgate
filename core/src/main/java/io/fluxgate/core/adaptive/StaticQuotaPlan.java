@@ -46,6 +46,27 @@ public final class StaticQuotaPlan {
         return new StaticQuotaPlan(result);
     }
 
+    /**
+     * Partition an already allocated member's rate and burst entitlement among
+     * fixed worker owners. All resulting shares are absolute global shares and
+     * sum to no more than the parent's share. The parent must not also spend
+     * permits while its workers are active. No dynamic transfer or reclamation.
+     */
+    public StaticQuotaPlan partition(String memberId, Map<String, Long> workerWeights) {
+        BigDecimal parent = new BigDecimal(shareFor(memberId));
+        StaticQuotaPlan relative = weighted(workerWeights);
+        Map<String, Double> result = new LinkedHashMap<>();
+        for (var child : new TreeMap<>(relative.shares).entrySet()) {
+            BigDecimal fraction = parent.multiply(new BigDecimal(child.getValue()));
+            double share = fraction.doubleValue();
+            if (new BigDecimal(share).compareTo(fraction) > 0) {
+                share = Math.nextDown(share);
+            }
+            result.put(child.getKey(), share);
+        }
+        return new StaticQuotaPlan(result);
+    }
+
     public double shareFor(String memberId) {
         Double share = shares.get(memberId);
         if (share == null) {

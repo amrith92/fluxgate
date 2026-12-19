@@ -5,14 +5,20 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * A policy-local, bounded virtual-time debt ledger. Every accepted permit is
- * mirrored to all sketch rows, including permits granted by an exact hot entry.
+ * A policy-local, bounded virtual-time debt ledger. Pinned keys have scalar state.
+ * For other keys, every accepted permit is mirrored to all sketch rows,
+ * including permits granted by an exact hot entry.
  * A cold key uses the minimum of its cells; collisions can only increase debt.
  * All accesses (including diagnostics) must hold lock.
  */
 final class PermitLedger {
 
     private static final double REBASE_AT = 1_000_000_000d;
+    private static final int COMPOSITE_SPINS = 256;
+    private final boolean pinned;
+    private double pinnedTat;
+    private long pinnedCount;
+    private long pinnedEpoch;
     final ReentrantLock lock = new ReentrantLock();
     private final double[][] debt;
     private final long[] salts;
@@ -32,6 +38,7 @@ final class PermitLedger {
     private double initialDebt;
 
     PermitLedger(int capacity, int depth, int width, Duration observationWindow) {
+        this.pinned = false;
         this.hot = new PrimitiveHotCache(capacity);
         this.width = width;
         this.widthMask = (width & (width - 1)) == 0 ? width - 1 : -1;
@@ -43,6 +50,38 @@ final class PermitLedger {
         for (int i = 0; i < depth; i++) {
             salts[i] = ThreadLocalRandom.current().nextLong();
         }
+    }
+
+    /** A construction-time, non-evictable aggregate key. No sketch or hot-cache state. */
+    PermitLedger(Duration observationWindow) {
+        pinned = true;
+        observationNanos = observationWindow.toNanos();
+        width = 0;
+        widthMask = -1;
+        hot = null;
+        counts = null;
+        epochs = null;
+        debt = null;
+        salts = null;
+    }
+
+    // A short critical section commonly completes before an AQS park/unpark.
+    // Bound the spin and retain the blocking fallback; never reject on contention.
+    void acquire() {
+        lock.lock();
+    }
+
+    void acquireComposite() {
+        if (lock.tryLock()) {
+            return;
+        }
+        for (int i = 0; i < COMPOSITE_SPINS; i++) {
+            Thread.onSpinWait();
+            if (!lock.isLocked() && lock.tryLock()) {
+                return;
+            }
+        }
+        lock.lock();
     }
 
     boolean initialized() {
@@ -61,6 +100,7 @@ final class PermitLedger {
             previousRate = rate;
             previousGeneration = generation;
             initialDebt = coldStartDebt;
+            pinnedTat = coldStartDebt;
             return;
         }
         long elapsed = now - lastNanos;
@@ -72,14 +112,18 @@ final class PermitLedger {
             lastNanos = now;
             observationEpoch = Math.floorDiv(now, observationNanos);
             if (virtualNow >= REBASE_AT) {
-                // The mirrored ledger is authoritative on every cache miss.
-                for (double[] row : debt) {
-                    for (int i = 0; i < row.length; i++) {
-                        row[i] = Math.max(0d, row[i] - virtualNow);
+                if (pinned) {
+                    pinnedTat = Math.max(0d, pinnedTat - virtualNow);
+                } else {
+                    // The mirrored ledger is authoritative on every cache miss.
+                    for (double[] row : debt) {
+                        for (int i = 0; i < row.length; i++) {
+                            row[i] = Math.max(0d, row[i] - virtualNow);
+                        }
                     }
+                    hot.clear();
+                    initialDebt = Math.max(0d, initialDebt - virtualNow);
                 }
-                hot.clear();
-                initialDebt = Math.max(0d, initialDebt - virtualNow);
                 virtualNow = 0d;
             }
         }
@@ -87,9 +131,28 @@ final class PermitLedger {
         previousGeneration = generation;
     }
 
+    void precompute(long key, Probe probe) {
+        if (pinned) {
+            return;
+        }
+        int size = debt.length;
+        if (probe.cells == null || probe.cells.length < size) {
+            probe.cells = new int[size];
+        }
+        for (int row = 0; row < size; row++) {
+            probe.cells[row] = index(key, row);
+        }
+        probe.cellsReady = true;
+    }
+
     long prepare(long key, double rate, double burst, Probe probe) {
         if (rate <= 0d || burst < 1d) {
             return Long.MAX_VALUE;
+        }
+        if (pinned) {
+            double tat = Math.max(pinnedTat, virtualNow);
+            probe.nextTat = tat + 1d;
+            return retry((tat - virtualNow) - (burst - 1d), rate);
         }
         int slot = hot.find(key);
         double tat;
@@ -97,7 +160,10 @@ final class PermitLedger {
             tat = hot.tat(slot);
             hot.touch(slot);
         } else {
-            tat = estimateTat(key);
+            if (!probe.cellsReady) {
+                precompute(key, probe);
+            }
+            tat = estimateTat(probe);
             if (hot.repeated(key)) {
                 slot = hot.insert(key, Math.max(tat, virtualNow));
             }
@@ -106,13 +172,30 @@ final class PermitLedger {
         probe.slot = slot;
         probe.nextTat = tat + 1d;
         double excess = (tat - virtualNow) - (burst - 1d);
+        return retry(excess, rate);
+    }
+
+    private static long retry(double excess, double rate) {
         return excess > 0d ? Math.max(1L, (long) Math.ceil(excess / rate * 1_000_000_000d)) : 0L;
     }
 
     void commit(long key, Probe probe) {
+        if (pinned) {
+            pinnedTat = probe.nextTat;
+            if (pinnedEpoch != observationEpoch) {
+                pinnedEpoch = observationEpoch;
+                pinnedCount = 1;
+            } else if (pinnedCount != Long.MAX_VALUE) {
+                pinnedCount++;
+            }
+            return;
+        }
         hot.commit(probe.slot, key, probe.nextTat);
+        if (!probe.cellsReady) {
+            precompute(key, probe);
+        }
         for (int row = 0; row < debt.length; row++) {
-            int cell = index(key, row);
+            int cell = probe.cells[row];
             debt[row][cell] = Math.max(debt[row][cell], probe.nextTat);
             if (epochs[row][cell] != observationEpoch) {
                 epochs[row][cell] = observationEpoch;
@@ -124,10 +207,13 @@ final class PermitLedger {
     }
 
     boolean isHot(long key) {
-        return hot.find(key) >= 0;
+        return pinned ? initialized : hot.find(key) >= 0;
     }
 
     long observations(long key) {
+        if (pinned) {
+            return pinnedEpoch == observationEpoch ? pinnedCount : 0L;
+        }
         long min = Long.MAX_VALUE;
         for (int row = 0; row < debt.length; row++) {
             int cell = index(key, row);
@@ -136,10 +222,10 @@ final class PermitLedger {
         return min;
     }
 
-    private double estimateTat(long key) {
+    private double estimateTat(Probe probe) {
         double min = Double.POSITIVE_INFINITY;
         for (int row = 0; row < debt.length; row++) {
-            min = Math.min(min, debt[row][index(key, row)]);
+            min = Math.min(min, debt[row][probe.cells[row]]);
         }
         return Math.max(initialDebt, min);
     }
@@ -152,5 +238,11 @@ final class PermitLedger {
     static final class Probe {
         private int slot;
         private double nextTat;
+        private int[] cells;
+        private boolean cellsReady;
+
+        void resetCells() {
+            cellsReady = false;
+        }
     }
 }
