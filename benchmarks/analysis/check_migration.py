@@ -19,7 +19,8 @@ def check_work(key, row):
     attempts = values["slow"] + denied
     bound = min(admitted, demand, batch) + denied
     offers = values["legit"]
-    expected = (attempts, bound, offers + workers * attempts, offers + workers * bound)
+    width = 1 if mode == "gated" else workers
+    expected = (attempts, bound, offers + width * attempts, offers + width * bound)
     actual = tuple(values[name] for name in ("global_attempts", "attempt_bound", "lock_calls", "lock_bound"))
     if expected != actual or attempts > bound or bound >= offers:
         raise ValueError(f"invalid or vacuous work bound for {key}: {expected}, {actual}")
@@ -56,25 +57,33 @@ def check_pair(key, base, trial):
         raise ValueError(f"abuse admissions rose on {key}")
 
 
-def check_replay(path):
+def check_gated(key, baseline, candidate):
+    for field in baseline.keys() - {"lock_calls", "lock_bound"}:
+        if candidate[field] != baseline[field]:
+            raise ValueError(f"gated adaptive-16 changed {field} on {key}")
+
+
+def check_replay(path, holdout=False):
     with open(path, newline="") as src:
         pairs = {}
         for row in csv.DictReader(src):
-            if row["mode"] not in ("adaptive-16", "coalesced"):
+            if row["mode"] not in ("adaptive-16", "coalesced", "gated"):
                 continue
             key = (row["shape"], int(row["seed"]), row["mode"])
             if key in pairs:
                 raise ValueError(f"duplicate replay {key}")
             pairs[key] = {k: int(v) for k, v in row.items() if k not in ("shape", "mode")}
     shapes = ("BALANCED", "SKEWED", "MIGRATING", "SPIKY", "OPEN_FLOOD", "INDISTINGUISHABLE")
-    if len(pairs) != 36:
-        raise ValueError("expected 18 paired replays")
+    seeds = HOLDOUT_SEEDS if holdout else (93217, 17971, 41729)
+    if len(pairs) != len(shapes) * len(seeds) * 3:
+        raise ValueError("incomplete paired replay")
     for shape in shapes:
-        for seed in (93217, 17971, 41729):
+        for seed in seeds:
             check_pair((shape, seed), pairs[shape, seed, "adaptive-16"], pairs[shape, seed, "coalesced"])
+            check_gated((shape, seed), pairs[shape, seed, "adaptive-16"], pairs[shape, seed, "gated"])
 
 
-def check_traffic(baseline, candidate):
+def check_traffic(baseline, candidate, exact=False):
     def rows(path):
         result = {}
         with open(path, newline="") as src:
@@ -89,20 +98,31 @@ def check_traffic(baseline, candidate):
         raise ValueError("incomplete full traffic suite")
     for key, (offered, admitted) in after.items():
         offers, previous = before[key]
+        if exact and admitted != previous:
+            raise ValueError(f"gated traffic changed on {key}")
         if offered != offers or (admitted < previous if key[-1].endswith("_legitimate") else admitted > previous):
             raise ValueError(f"traffic regression on {key}: {before[key]} -> {after[key]}")
 
 
-def check(path, integrated=False):
+HOLDOUT_SEEDS = (701, 1301, 1901, 2501, 3101, 3701, 4301, 4901, 5501, 6101)
+
+
+def check(path, integrated=False, holdout=False):
     original = read(Path(__file__).parent / "conservation-evidence" / "migration-initial.csv")
     result = read(path, audit=True)
     expected = {(n, ms, seed, mode) for n in (2, 4, 8) for ms in (50, 250, 2500, 10000)
                 for seed in (104729, 130363, 155921, 180749, 205019) for mode in ("adaptive-16", "conservation")}
-    extra = {(*key[:3], "coalesced") for key in expected}
-    if set(original) != expected or set(result) != expected | extra:
+    if holdout:
+        original = result
+        expected = {(n, ms, seed, "adaptive-16") for n in (2, 4, 8) for ms in (25, 100, 500, 1000, 5000)
+                    for seed in HOLDOUT_SEEDS}
+    extra = {(*key[:3], mode) for key in expected for mode in ("coalesced", "gated")}
+    if (not holdout and set(original) != expected) or set(result) != expected | extra:
         raise ValueError("missing or unexpected worker count, period, seed or mode")
     for key, data in result.items():
-        reference = key if key in original else (*key[:3], "adaptive-16")
+        reference = key if key in expected else (*key[:3], "adaptive-16")
+        if key[-1] == "gated":
+            check_gated(key, result[reference], data)
         if key[-1] == "coalesced":
             check_pair(key, result[reference], data)
         if any(data[k] != original[reference][k] for k in ("legit", "protected", "open", "abuse")):
@@ -117,18 +137,20 @@ def check(path, integrated=False):
                 if data[field] < original[key][field]:
                     raise ValueError(f"{field} fell on {key}")
     summary = {}
-    for mode in ("adaptive-16", "conservation", "coalesced"):
+    for mode in sorted({k[-1] for k in result}):
         rows = [v for key, v in result.items() if key[-1] == mode]
         totals = {k: sum(v[k] for v in rows) for k in
                   ("legit", "legit_admitted", "slow", "global_attempts", "attempt_bound", "lock_calls", "lock_bound")}
         summary[mode] = totals
         print(f"{path} {mode}: {totals}")
+    if summary["gated"]["lock_calls"] >= summary["adaptive-16"]["lock_calls"]:
+        raise ValueError("the gate did not reduce exclusive acquisitions")
     for metric in ("global_attempts", "lock_calls"):
         if summary["coalesced"][metric] >= summary["adaptive-16"][metric]:
             raise ValueError(f"no aggregate reduction in {metric} for {path}")
     # The historical count-only CSV was standalone. Do not compare its
     # slow-path totals to integrated runs with scalar fallback.
-    if integrated:
+    if integrated or holdout:
         return
     for period in (50, 250, 2500, 10000, None):
         def total(rows, mode):
@@ -144,8 +166,11 @@ def check(path, integrated=False):
 
 if __name__ == "__main__":
     path = Path(sys.argv[1])
-    check(path)
-    check(path.with_name("migration-integrated.csv"), integrated=True)
-    check_replay(path.with_name("replay.csv"))
-    if len(sys.argv) > 2:
-        check_traffic(*sys.argv[2:])
+    holdout = sys.argv[2:] == ["--holdout"]
+    check(path, holdout=holdout)
+    check(path.with_name("migration-integrated.csv"), integrated=True, holdout=holdout)
+    check_replay(path.with_name("replay.csv"), holdout=holdout)
+    if len(sys.argv) > 2 and not holdout:
+        check_traffic(sys.argv[2], sys.argv[3])
+        if len(sys.argv) == 5:
+            check_traffic(sys.argv[2], sys.argv[4], exact=True)

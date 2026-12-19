@@ -360,6 +360,80 @@ theorem tightLocks (workers : Nat) (es : List Event)
     rw [ht]
     simp [Event.locks, hh, Nat.add_comm]
 
+/- A slot's exclusive bit is the announcement. A racing claimant may hold
+   that bit after a writer has scanned past it, but may not enter the ledger.
+   Model one arbitrary slot, projecting away other slots and inert waits. -/
+inductive SlotPhase where
+  | idle | published | inside
+  deriving DecidableEq
+
+inductive Reachable : Bool → Bool → SlotPhase → Prop where
+  | start : Reachable false false .idle
+  | publish {c seen} : Reachable c seen .idle → Reachable c seen .published
+  | enter {seen} : Reachable false seen .published → Reachable false seen .inside
+  | backOut {seen} : Reachable true seen .published → Reachable true seen .idle
+  | leave {c seen} : Reachable c seen .inside → Reachable c seen .idle
+  | close {p} : Reachable false false p → Reachable true false p
+  | scan : Reachable true false .idle → Reachable true true .idle
+  | reopen {p} : Reachable true true p → Reachable false false p
+
+theorem scannedExcludesLocal {c seen : Bool} {p : SlotPhase} (h : Reachable c seen p) :
+    seen = true → c = true ∧ p ≠ .inside := by
+  induction h with
+  | enter _ ih => intro e; exact Bool.noConfusion (ih e).1
+  | publish _ ih => intro e; exact ⟨(ih e).1, by decide⟩
+  | leave _ ih => intro e; exact ⟨(ih e).1, by decide⟩
+  | _ => simp
+
+/-- A completed scan covers the whole pool, even if a previously scanned
+    slot has a new tentative claimant. -/
+theorem writerExclusion {n : Nat} {phase : Fin n → SlotPhase}
+    (drained : ∀ i, Reachable true true (phase i)) :
+    ∀ i, phase i ≠ .inside := fun i => (scannedExcludesLocal (drained i) rfl).2
+
+/-- The sequential donor loop, in cyclic order starting after the borrower. -/
+def withdraw : List Nat → Nat → List Nat
+  | [], _ => []
+  | d :: ds, need => (d - min d need) :: withdraw ds (need - min d need)
+
+theorem withdrawTotal (peers : List Nat) (need : Nat) :
+    (withdraw peers need).sum = peers.sum - need := by
+  induction peers generalizing need with
+  | nil => simp [withdraw]
+  | cons d ds ih => simp only [withdraw, List.sum_cons, ih]; omega
+
+/-- Under exclusive access prepare observes all settled credit. After paying
+    the shortfall, reclaim moves at most the remaining peer credit. -/
+theorem gatedDebit (peers : List Nat) (localCredit wanted : Nat)
+    (prepared : unit ≤ localCredit + peers.sum) :
+    let due := unit - min unit localCredit
+    let rest := withdraw peers due
+    let moved := min wanted rest.sum
+    (localCredit - min unit localCredit + moved) + (withdraw rest wanted).sum + unit =
+        localCredit + peers.sum := by
+  dsimp only
+  simp only [withdrawTotal]
+  omega
+
+/-- A single-driver gated global pass has one writer acquisition, and
+    still needs n slot probes. Unsuccessful global passes are included. -/
+theorem gatedWork (n k : Nat) (hk : 0 < k) {s t : List Cell} {es : List Event}
+    (hr : Replay s es t) (inv : ∀ a ∈ s, a.actual ≤ a.credit) :
+    let passes := total Event.global es + total Event.uncached es
+    let bound := successBound k s es t + total Event.uncached es
+    total (Event.locks 1) es ≤ es.length + bound ∧ n * passes ≤ n * bound ∧
+      total (Event.locks n) es + passes = total (Event.locks 1) es + n * passes := by
+  refine ⟨?_, Nat.mul_le_mul_left n (Nat.add_le_add_right (successfulGlobalBound k hk hr inv) _), ?_⟩
+  · simpa using synchronizationBound 1 k hk hr inv
+  · rw [lockAccounting, lockAccounting, Nat.one_mul]
+    omega
+
+#print axioms scannedExcludesLocal
+#print axioms writerExclusion
+#print axioms withdrawTotal
+#print axioms gatedDebit
+#print axioms gatedWork
+
 #print axioms tightLocks
 #print axioms memberLe
 #print axioms deficitWitness

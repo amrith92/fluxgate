@@ -1,5 +1,6 @@
 package io.ratebraid.core;
 
+import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -16,14 +17,24 @@ final class SynchronizationAudit {
     static final class Clock implements LongSupplier {
         private long now;
         private int reads;
+        private int locks;
+        private IntSupplier count;
+
+        void inspect(IntSupplier exclusiveCount) {
+            count = exclusiveCount;
+        }
 
         void set(long nanos) {
             now = nanos;
             reads = 0;
+            locks = 0;
         }
 
         @Override
         public long getAsLong() {
+            if (count != null) {
+                locks += count.getAsInt();
+            }
             reads++;
             return now;
         }
@@ -33,6 +44,8 @@ final class SynchronizationAudit {
     private final Supplier<LocalPermitEscrow.Stats> counters;
     private final int workers;
     private final int budgets;
+    private final int globalLocks;
+    private long lockCalls;
     private final long[] actual;
     private final long[] ideal;
     private LocalPermitEscrow.Balance[] before;
@@ -58,7 +71,14 @@ final class SynchronizationAudit {
     SynchronizationAudit(int workers, int budgets, boolean conservation,
                          Supplier<LocalPermitEscrow.Balance[]> balances,
                          Supplier<LocalPermitEscrow.Stats> counters) {
+        this(workers, budgets, conservation, false, balances, counters);
+    }
+
+    SynchronizationAudit(int workers, int budgets, boolean conservation, boolean gated,
+                         Supplier<LocalPermitEscrow.Balance[]> balances,
+                         Supplier<LocalPermitEscrow.Stats> counters) {
         this.workers = workers;
+        globalLocks = gated ? 1 : workers;
         this.conservation = conservation;
         this.balances = balances;
         this.counters = counters;
@@ -79,6 +99,9 @@ final class SynchronizationAudit {
         var stats = counters.get();
         require(clock.reads == 1 || clock.reads == 2, "unexpected prepare passes");
         boolean global = clock.reads == 2;
+        int expected = 1 + (global ? globalLocks : 0);
+        require(clock.count == null || clock.locks == expected, "wrong number of exclusive escrow locks");
+        lockCalls += clock.count == null ? expected : clock.locks;
         attempts += global ? 1 : 0;
         globalDenied += global && !allowed ? 1 : 0;
         require(stats.slowAllowed() == slow + (global && allowed ? 1 : 0), "global pass accounting");
@@ -203,7 +226,7 @@ final class SynchronizationAudit {
     String columns() {
         return "," + globalDenied + "," + shortOffers + "," + cuts + "," + warmDrops + "," + shortfall + "," + drains
                 + "," + potential + "," + K + "," + attempts + "," + bound
-                + "," + (offers + workers * attempts) + "," + (offers + workers * bound)
+                + "," + lockCalls + "," + (offers + globalLocks * bound)
                 + "," + charges + "," + exchanges + "," + resets + "," + resetCost + "," + observations;
     }
 }

@@ -57,6 +57,7 @@ public class EscrowAdmissionBenchmark {
         var builder = RatebraidLimiter.builder();
         integrated = switch (System.getProperty("ratebraid.benchmark.engine", "legacy")) {
             case "conservation" -> builder.withConservationEscrow(count).build();
+            case "gated" -> builder.withGatedEscrow(count).build();
             case "coalesced" -> builder.withCoalescedEscrow(count).build();
             case "adaptive16" -> builder.withLocalEscrow(count, 16, true).build();
             default -> builder.withLocalEscrow(count, 64, true).build();

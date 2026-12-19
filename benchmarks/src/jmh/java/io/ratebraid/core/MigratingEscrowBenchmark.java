@@ -35,6 +35,7 @@ public class MigratingEscrowBenchmark {
         var builder = RatebraidLimiter.builder().withEscrowClock(() -> now);
         limiter = switch (System.getProperty("ratebraid.benchmark.engine", "legacy")) {
             case "conservation" -> builder.withConservationEscrow(4).build();
+            case "gated" -> builder.withGatedEscrow(4).build();
             case "coalesced" -> builder.withCoalescedEscrow(4).build();
             default -> builder.withLocalEscrow(4, 16, true).build();
         };

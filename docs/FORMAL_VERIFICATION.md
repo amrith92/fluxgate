@@ -115,6 +115,7 @@ change.
 | --- | --- | --- |
 | `Composition.tla` | Two workers, up to three independent budgets; interleaved rank-ordered lock acquisition, refill, commit and reject | Type safety, capacity conservation, ordered ownership, atomic decisions, absence of cyclic lock dependency |
 | `Escrow.tla` | Two regions with two workers each; arbitrary conserved rebalances, same-region reclaim, expiry, restart and newer/stale lease installation | Regional hard ceiling, local credit conservation, empty-start global envelope, fail-closed inactive grants |
+| `EscrowGate.tla` | Two slots with split publication, validation, scan, prepare and commit | Writer exclusion and preservation of settled credit plus committed spending |
 
 A commit is a single *observable* transition under all selected locks.
 This models the intended linearization point but does not verify Java's
@@ -204,7 +205,7 @@ CI must independently reproduce the results at the reviewed head.
 ## Java refinement and migration
 
 The [opt-in ledger and compiler](CONSERVATION_REFINEMENT.md) use exact
-residue pairs. The main Lean module now audits 43 theorems.
+residue pairs. The main Lean module now audits 44 theorems.
 `timestampOrder` connects lexicographic comparison to integer ordering.
 `retryMinimal` proves the first sufficient delay for a positive deficit.
 `compiledFloors` extends floor dominance to arbitrary finite lists and
@@ -215,6 +216,17 @@ conservative implementation. `grantResetFloor` bounds the new origin for
 a shrinking grant and `fullOwnerExchange` proves credit conservation.
 
 The [synchronization proof and measurements](SYNCHRONIZATION.md) add
-22 audited theorems for changing demand. The TLA+ model still checks
-conservation and composition, including three deliberate mutations.
-The Lean work bounds apply to the specified trace model.
+27 audited theorems. For a pool of arbitrary size `writerExclusion`
+rules out any admitted local inside a completed scan. `withdrawTotal`
+proves the cyclic peer loop removes at most the requested amount and
+`gatedDebit` proves the net debit equals one permit after reclaim.
+The integer argument assumes consistent settled balances and successful
+preparation. The Lean work bounds apply to the specified trace model.
+
+The additional gate model checks 320 distinct states with two workers
+sharing four initial credits in one budget. No new credits are issued
+during this interleaving test. A local debit can race a global snapshot
+if the writer skips draining or a worker checks the gate before publishing.
+TLC finds a violation of `Conservation` in each deliberately broken model.
+These are safety checks. They do not verify JVM scheduling, the JDK
+synchronizer implementation, starvation freedom or wall-clock latency.

@@ -279,7 +279,9 @@ public final class TrafficShapeExperiment {
                 builder.withConservationLedger();
             }
             if (escrow) {
-                if (coalesced) {
+                if (Boolean.getBoolean("ratebraid.gatedReplay")) {
+                    builder.withGatedEscrow(4);
+                } else if (coalesced) {
                     builder.withCoalescedEscrow(4);
                 } else if (conservation) {
                     builder.withConservationEscrow(4);

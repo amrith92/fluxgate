@@ -52,6 +52,7 @@ public final class LocalPermitEscrow {
 
     private final Shard[] shards;
     private final Worker[] workers;
+    private final EscrowGate gate;
     // Rates are nano-permits/second, caps and credits are nano-permits.
     private final long[] rates;
     private final long[] caps;
@@ -63,7 +64,7 @@ public final class LocalPermitEscrow {
     private final long reclaimLimit;
     private final boolean adaptive;
     private final boolean conservation;
-    // Scratch protected by all worker locks, valid only between prepare and commit.
+    // Scratch protected by global exclusion, valid only between prepare and commit.
     private final Shard[] richest;
     private final AtomicLongArray emptyUntil;
     private final LongSupplier clock;
@@ -95,7 +96,17 @@ public final class LocalPermitEscrow {
 
     LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
                       boolean coalesced, List<Budget> budgets, LongSupplier clock) {
-        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, definitions(budgets),
+        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, false, budgets, clock);
+    }
+
+    /** Adaptive-16 with a single coordinator for peer reclaim. */
+    public static LocalPermitEscrow gatedAdaptive16(int workers, List<Budget> budgets) {
+        return new LocalPermitEscrow(workers, 16, true, false, false, true, budgets, System::nanoTime);
+    }
+
+    LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
+                      boolean coalesced, boolean gated, List<Budget> budgets, LongSupplier clock) {
+        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, gated, definitions(budgets),
                 clock, ONE, budgets.size());
         long now = clock.getAsLong();
         for (Budget budget : budgets) {
@@ -106,13 +117,13 @@ public final class LocalPermitEscrow {
 
     /** Internal pool: slots assigned to immutable pinned policy ledger ranks. */
     LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
-                      boolean coalesced, int capacity, LongSupplier clock, long observationNanos) {
-        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, Map.of(),
+                      boolean coalesced, boolean gated, int capacity, LongSupplier clock, long observationNanos) {
+        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, gated, Map.of(),
                 clock, observationNanos, capacity);
     }
 
     private LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
-                              boolean coalesced, Map<String, Integer> indexes,
+                              boolean coalesced, boolean gated, Map<String, Integer> indexes,
                               LongSupplier clock, long observationNanos, int capacity) {
         if (workerCount < 1 || workerCount > MAX_SHARDS || reclaimTokens < 0 || reclaimTokens > ONE
                 || capacity < 1 || capacity > MAX_BUDGETS || observationNanos <= 0) {
@@ -122,6 +133,7 @@ public final class LocalPermitEscrow {
         this.indexes = indexes;
         this.adaptive = adaptive;
         this.conservation = conservation;
+        gate = gated ? new EscrowGate(workerCount) : null;
         richest = coalesced ? new Shard[capacity] : null;
         this.observationNanos = observationNanos;
         reclaimLimit = reclaimTokens * ONE;
@@ -140,9 +152,12 @@ public final class LocalPermitEscrow {
             emptyUntil.set(b, now);
         }
         for (int w = 0; w < workerCount; w++) {
-            Shard shard = new Shard(capacity, now);
+            if (gate != null) {
+                gate.initialize(w);
+            }
+            Shard shard = new Shard(capacity, now, gated);
             shards[w] = shard;
-            workers[w] = new Worker(w, shard);
+            workers[w] = new Worker(w);
         }
     }
 
@@ -174,7 +189,7 @@ public final class LocalPermitEscrow {
     }
 
     /**
-     * First registration or new grant. Caller holds every shard lock (or is
+     * First registration or new grant. Caller has global exclusion (or is
      * constructing the unpublished pool). Discard old credits and all unearned
      * refill across the transition; never carry a previous grant's entitlement.
      */
@@ -241,11 +256,9 @@ public final class LocalPermitEscrow {
 
     public final class Worker {
         private final int index;
-        private final Shard local;
 
-        private Worker(int index, Shard local) {
+        private Worker(int index) {
             this.index = index;
-            this.local = local;
         }
 
         public boolean tryAcquire(Composition composition) {
@@ -253,7 +266,7 @@ public final class LocalPermitEscrow {
                 throw new IllegalArgumentException("composition belongs to another escrow pool");
             }
             int[] selected = composition.indexes;
-            local.lock.lock();
+            lockWorker(index);
             try {
                 long now = clock.getAsLong();
                 boolean needsGlobal = false;
@@ -278,9 +291,9 @@ public final class LocalPermitEscrow {
                     return true;
                 }
             } finally {
-                local.lock.unlock();
+                unlockWorker(index);
             }
-            lockAll();
+            enterGlobal();
             try {
                 long now = clock.getAsLong();
                 for (int b : selected) {
@@ -296,12 +309,12 @@ public final class LocalPermitEscrow {
                 record(index, true, 0, false);
                 return true;
             } finally {
-                unlockAll();
+                leaveGlobal();
             }
         }
     }
 
-    // All prepare/commit methods require the corresponding shard locks. The
+    // Prepare and commit require local or global exclusion. The
     // enclosing limiter may combine these with its ordinary ledger locks.
     long prepareLocal(int worker, int budget, long now) {
         Shard local = shards[worker];
@@ -644,21 +657,51 @@ public final class LocalPermitEscrow {
         shard.credit[b] += add;
     }
 
+    // Called only by the single-driver replay clock, inside a prepare pass.
+    int exclusiveCount() {
+        if (gate != null) {
+            return gate.exclusiveCount();
+        }
+        int held = 0;
+        for (Shard shard : shards) {
+            if (shard.lock.isHeldByCurrentThread()) {
+                held++;
+            }
+        }
+        return held;
+    }
+
     void lockWorker(int worker) {
-        shards[worker].lock.lock();
+        if (gate != null) {
+            gate.enter(worker);
+        } else {
+            shards[worker].lock.lock();
+        }
     }
 
     void unlockWorker(int worker) {
-        shards[worker].lock.unlock();
+        if (gate != null) {
+            gate.leave(worker);
+        } else {
+            shards[worker].lock.unlock();
+        }
     }
 
-    void lockAll() {
+    void enterGlobal() {
+        if (gate != null) {
+            gate.close();
+            return;
+        }
         for (Shard shard : shards) {
             shard.lock.lock();
         }
     }
 
-    void unlockAll() {
+    void leaveGlobal() {
+        if (gate != null) {
+            gate.open();
+            return;
+        }
         for (int i = shards.length - 1; i >= 0; i--) {
             shards[i].lock.unlock();
         }
@@ -679,7 +722,7 @@ public final class LocalPermitEscrow {
     }
 
     boolean isHot(int budget) {
-        lockAll();
+        enterGlobal();
         try {
             for (Shard shard : shards) {
                 if (shard.seen[budget]) {
@@ -688,12 +731,12 @@ public final class LocalPermitEscrow {
             }
             return false;
         } finally {
-            unlockAll();
+            leaveGlobal();
         }
     }
 
     long observations(int budget) {
-        lockAll();
+        enterGlobal();
         try {
             long epoch = Math.floorDiv(clock.getAsLong(), observationNanos);
             long result = 0;
@@ -704,7 +747,7 @@ public final class LocalPermitEscrow {
             }
             return result;
         } finally {
-            unlockAll();
+            leaveGlobal();
         }
     }
 
@@ -713,7 +756,7 @@ public final class LocalPermitEscrow {
     }
 
     Balance[] balances() {
-        lockAll();
+        enterGlobal();
         try {
             var result = new Balance[shards.length * rates.length];
             int i = 0;
@@ -726,12 +769,12 @@ public final class LocalPermitEscrow {
             }
             return result;
         } finally {
-            unlockAll();
+            leaveGlobal();
         }
     }
 
     public Stats stats() {
-        lockAll();
+        enterGlobal();
         try {
             long fast = 0;
             long slow = 0;
@@ -749,7 +792,7 @@ public final class LocalPermitEscrow {
             }
             return new Stats(fast, slow, denied, cachedDenied, transferred, rebalances);
         } finally {
-            unlockAll();
+            leaveGlobal();
         }
     }
 
@@ -758,7 +801,7 @@ public final class LocalPermitEscrow {
     }
 
     private static final class Shard {
-        final ReentrantLock lock = new ReentrantLock();
+        final ReentrantLock lock;
         final long[] cap;
         final long[] credit;
         final long[] last;
@@ -778,7 +821,8 @@ public final class LocalPermitEscrow {
         long transferred;
         long rebalances;
 
-        Shard(int budgets, long now) {
+        Shard(int budgets, long now, boolean gated) {
+            lock = gated ? null : new ReentrantLock();
             cap = new long[budgets];
             credit = new long[budgets];
             last = new long[budgets];

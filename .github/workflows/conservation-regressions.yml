@@ -34,5 +34,6 @@ jobs:
             core/build/reports/traffic-shapes/*.csv
             core/build/reports/admission-lanes/*.csv
             core/build/reports/local-escrow/*.csv
+            core/build/reports/local-escrow-holdout/*.csv
             benchmarks/build/conservation/*.json
           if-no-files-found: warn

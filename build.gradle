@@ -115,6 +115,15 @@ project(':core') {
         args layout.buildDirectory.file('reports/admission-lanes/admission-lanes.csv').get().asFile.absolutePath
     }
 
+    tasks.register('gatedTrafficShapeExperiment', JavaExec) {
+        dependsOn tasks.named('testClasses')
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'io.ratebraid.core.TrafficShapeExperiment'
+        maxHeapSize = '512m'
+        systemProperty 'ratebraid.gatedReplay', 'true'
+        args '--full', layout.buildDirectory.file('reports/conservation/gated.csv').get().asFile.absolutePath
+    }
+
     tasks.register('coalescedTrafficShapeExperiment', JavaExec) {
         dependsOn tasks.named('testClasses')
         classpath = sourceSets.test.runtimeClasspath

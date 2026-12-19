@@ -22,7 +22,7 @@ They make no stationarity or independence assumption.
 Let T count offers, A admissions, S successful global passes, U global
 denials and N workers. In a single-driver mandatory composition each offer
 takes one local lock. An unresolved shortage triggers at most one additional
-pass taking N worker locks. Cached and scalar-only denials finish locally.
+pass taking N worker locks in the original controller. Cached and scalar-only denials finish locally.
 Thus the number L of worker-lock acquisitions satisfies
 
 ```text
@@ -170,6 +170,88 @@ paths together admitted 880,052 legitimate offers with the original ledger
 and 880,016 with the exact ledger under either controller. Changing both
 settings at once obscures this difference. Keep coalescing experimental.
 
+## One coordinator for adaptive-16
+
+Use `withGatedEscrow(workers)` on either builder, or
+`LocalPermitEscrow.gatedAdaptive16(workers, budgets)` for the standalone pool.
+The feature is experimental. Switch back with `withLocalEscrow(workers, 16, true)`
+when building a fresh limiter with the same scalar ledger. Follow normal
+grant fencing and empty-start rules during replacement. Existing builders
+and the coalescing experiment keep their original synchronization policy.
+
+A local caller claims its worker slot and **then** reads the writer bit.
+If closed, it releases the slot before waiting and retries from the start.
+A coordinator claims the writer bit and **then** scans each slot for idle.
+Only the coordinator can touch the pool globally until it reopens. The
+writer never takes a worker mutex. Observing a busy slot can involve a
+queued condition wait. The same protocol covers single checks, mixed
+batches, lease resets, snapshots and registration. A local miss releases
+its slot and any conventional locks before requesting global access.
+
+The slot and writer bits are volatile synchronizer state. Consider a
+caller authorized by a read of the open bit before closure. Its slot
+publication precedes closure, so the subsequent scan must observe its
+release before proceeding. A new claimant after that scan must see the
+closed bit or a subsequent reopening before touching balances. Publication
+of local ledger changes happens through slot release. Global changes
+become visible through writer release. The argument requires an exclusive
+slot for each worker even when threads share a worker index. A failed
+composition cannot debit a donor. No approval or credit is cached across
+a retry.
+
+For T offers, G global attempts including denials and N workers, the
+single-driver experiment changes exclusive acquisitions from T + NG to
+T + G. It retains NG slot probes and the existing budget settlement work.
+For mixed worker counts sum the per-trace expressions. `gatedWork` applies
+the earlier bound to both acquisitions and probes. The replay clock now
+checks exclusive ownership inside each prepare pass. The table excludes
+diagnostic snapshots, conventional locks and concurrent retries.
+
+| Path | Attempts, either | Adaptive-16 locks | Gated locks | Saved | Legitimate admissions, either |
+|---|---:|---:|---:|---:|---:|
+| Standalone | 13,841 | 396,562 | 315,497 | 20.44% | 301,584 |
+| Integrated | 6,490 | 341,390 | 308,146 | 9.74% | 301,584 |
+| Additional standalone | 35,004 | 989,985 | 787,539 | 20.45% | 752,235 |
+| Additional integrated | 15,606 | 843,723 | 768,141 | 8.96% | 752,235 |
+
+All other per-trace counters matched adaptive-16, including transfers,
+denials and rebalances. Protected and open admissions matched on each
+of 420 migration pairs and 78 six-shape pairs. Both full traffic runs
+offered 35,337,600 requests with zero unsafe admissions. All 522 row
+counts matched, including 440,026 legitimate admissions on each escrow
+entry path. These deterministic comparisons cannot predict concurrent
+arrival order or queueing.
+
+### Latency under forced reclaim
+
+`GlobalReclaimBenchmark` uses two one-permit bursts. Each worker's share
+is too small for local success. The benchmark requires every operation to
+succeed globally. The table gives four-thread p99 in µs across two local
+run orders, with one JVM fork per order, two one-second warmups and three
+one-second measurement iterations on JDK 21. The first series shared the
+host with other validation on separate CPU sets. Use these short runs to
+identify sensitivity to contention.
+
+| Workers | Adaptive-16 first / second order | Gated first / second order |
+|---|---:|---:|
+| 4 | 3.36 / 1.22 | 0.46 / 0.55 |
+| 16 | 37.87 / 90.82 | 3.18 / 1.36 |
+| 64 | 69.59 / 311.81 | 26.43 / 26.91 |
+
+A lower p99 can coexist with long stalls. At 64 workers p99.9 approached
+8 ms under both policies. Single-thread forced reclaim at 16 workers
+regressed in one order. The existing rotating test at 250 ms moved from
+611 to 662 ns in the first order and from 681 to 601 ns in the
+reverse order. A coordinator can still wait for a preempted local caller,
+and a writer blocks new local admission pool-wide. Assess p99.9, CPU and
+throughput on the deployment workload before activating this option.
+
+The [formal checks](FORMAL_VERIFICATION.md) cover the gate and integer
+withdrawals separately. Run `bash benchmarks/run-conservation-regressions.sh`
+to repeat the paired checks, held-out replays and smoke timings. The
+checker enforces equal adaptive-16 admission and work counters except
+for the change in exclusive acquisitions. Timings are observational.
+
 ## Reproduction and limits
 
 Run `./gradlew :core:localEscrowExperiment` followed by
@@ -181,8 +263,7 @@ to check the proofs. CI also audits kernel dependencies. The
 retain the inputs to every per-trace calculation.
 
 The driver holds time fixed within an offer. A clock read identifies each
-prepare pass independently of successful admission counters. Lock counts
-are inferred from those passes. Diagnostic snapshots, scalar locks, spins,
+prepare pass independently of successful admission counters. The replay clock checks the exclusive locks held during those passes. Diagnostic snapshots, scalar locks, spins,
 scheduling and waiting time are excluded. An integrated scalar rejection
 can stop locally without being a cached denial. Subtracting cached denials
 from total denials would overcount global denials by 32 per integrated mode.

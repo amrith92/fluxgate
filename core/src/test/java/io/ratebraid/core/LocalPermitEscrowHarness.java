@@ -187,14 +187,16 @@ public final class LocalPermitEscrowHarness {
     }
 
     static void concurrentPhases() throws Exception {
-        concurrentPhases(false);
-        concurrentPhases(true);
+        concurrentPhases(false, false);
+        concurrentPhases(true, false);
+        concurrentPhases(true, true);
     }
 
-    private static void concurrentPhases(boolean adaptive) throws Exception {
+    private static void concurrentPhases(boolean adaptive, boolean gated) throws Exception {
         var clock = new AtomicLong();
         var defs = List.of(budget("root", 128, 32), budget("a", 64, 16), budget("b", 64, 16));
-        var pool = new LocalPermitEscrow(8, 3, adaptive, defs, clock::get);
+        var pool = gated ? new LocalPermitEscrow(8, 16, true, false, false, true, defs, clock::get)
+                : new LocalPermitEscrow(8, 3, adaptive, defs, clock::get);
         var a = pool.compose("root", "a");
         var b = pool.compose("root", "b");
         var oracle = new Oracle(defs);

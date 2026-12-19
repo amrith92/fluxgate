@@ -61,3 +61,10 @@ The sample-budget fields are placeholders for both adaptive variants.
 The earlier `escrow.csv` remains a historical eight-mode snapshot.
 The longer [investigation](../../../docs/CONSERVATION_REFINEMENT.md#tail-latency-after-parent-elimination)
 uses a separate compiled benchmark that isolates the single-child lock policy.
+
+The gated comparison adds a tenth mode to `replay.csv` and a fourth mode
+to both migration matrices. `lock_calls` includes the coordinator in gated
+rows. A slot observation is separate from acquiring an exclusive lock.
+The held-out matrix runs with `-PescrowHoldout` and its checker takes
+`--holdout` after the migration CSV path. See the
+[gated comparison](../../../docs/SYNCHRONIZATION.md#one-coordinator-for-adaptive-16).
