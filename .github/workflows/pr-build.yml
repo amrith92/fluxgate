@@ -36,25 +36,26 @@ jobs:
       - name: Verify library publication and runnable integration (Java 21)
         if: matrix.java == 21
         run: |
-          ./gradlew :core:publishToMavenLocal :api:publishToMavenLocal :adapters:resilience4j:publishToMavenLocal -PreleaseVersion=0.1.0-ci
+          ./gradlew :core:publishToMavenLocal :api:publishToMavenLocal :adapters:resilience4j:publishToMavenLocal :adapters:spring-boot-starter:publishToMavenLocal -PreleaseVersion=1.0.0-ci
           python3 - <<'PYTHON'
           import pathlib
           import xml.etree.ElementTree as ET
-          base = pathlib.Path.home() / ".m2/repository/io/fluxgate"
+          base = pathlib.Path.home() / ".m2/repository/io/github/amrith92"
           ns = {"m": "http://maven.apache.org/POM/4.0.0"}
           for name, expected in {
               "core": set(),
               "api": {"fluxgate-core"},
               "resilience4j": {"fluxgate-api"},
+              "spring-boot-starter": {"fluxgate-api"},
           }.items():
               artifact = "fluxgate-" + name
-              path = base / artifact / "0.1.0-ci"
-              pom = ET.parse(path / (artifact + "-0.1.0-ci.pom"))
+              path = base / artifact / "1.0.0-ci"
+              pom = ET.parse(path / (artifact + "-1.0.0-ci.pom"))
               deps = {d.findtext("m:artifactId", namespaces=ns)
                       for d in pom.findall("m:dependencies/m:dependency", ns)
-                      if d.findtext("m:groupId", namespaces=ns) == "io.fluxgate"}
+                      if d.findtext("m:groupId", namespaces=ns) == "io.github.amrith92"}
               assert deps == expected, (artifact, deps)
-              assert (path / (artifact + "-0.1.0-ci.jar")).is_file()
+              assert (path / (artifact + "-1.0.0-ci.jar")).is_file()
           PYTHON
           ./gradlew :examples:run --args=resilience4j > /tmp/fluxgate-example.log
           cat /tmp/fluxgate-example.log
@@ -62,6 +63,22 @@ jobs:
           grep -q 'Account a: HTTP 429' /tmp/fluxgate-example.log
           grep -q 'Account b: checkout payload' /tmp/fluxgate-example.log
           grep -q 'Account c: HTTP 429' /tmp/fluxgate-example.log
+
+      - name: Test Spring Boot 4 and stage signed Central bundle (Java 21)
+        if: matrix.java == 21
+        run: |
+          set -euo pipefail
+          ./gradlew :adapters:spring-boot-starter:test -PspringBootVersion=4.2.0
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key 'CI Release Test <ci@example.invalid>' rsa2048 sign 1d
+          export CENTRAL_GPG_PRIVATE_KEY
+          CENTRAL_GPG_PRIVATE_KEY=$(gpg --batch --pinentry-mode loopback --passphrase '' --armor --export-secret-keys)
+          export CENTRAL_GPG_PASSPHRASE=''
+          ./gradlew --no-daemon stageCentralArtifacts -PcentralRelease=true -PreleaseVersion=1.0.0 -PreleaseArtifactPrefix=release-smoke
+          python3 scripts/central_bundle.py --staging build/central-staging --destination /tmp/release-smoke.zip --group io.github.amrith92 --prefix release-smoke --version 1.0.0
+          unzip -t /tmp/release-smoke.zip
 
       - name: Traffic shape replay (Java 21)
         if: matrix.java == 21

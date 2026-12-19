@@ -11,6 +11,8 @@ Decisions are local to the JVM: no network or external datastore is required.
 | [Getting started](docs/GETTING_STARTED.md) | Installation from source, Java integration, runnable examples |
 | [Policy reference](docs/POLICY_REFERENCE.md) | YAML fields, matchers, independent keys and traffic-class reservations |
 | [Production operations](docs/PRODUCTION_GUIDE.md) | Deployment modes, trusted metadata, rollout, metrics, troubleshooting |
+| [Spring Boot starter](docs/SPRING_BOOT.md) | Opt-in auto-configuration and MVC admission |
+| [Release process](docs/RELEASING.md) | Signed Maven Central publication and owner setup |
 | [Resilience4j integration](docs/RESILIENCE4J.md) | Real 2.x decorators, retries, circuit breakers and async handling |
 | [Tuning](docs/TUNING_GUIDE.md) | Memory sizing and performance trade-offs |
 | [Algorithm and guarantees](docs/ALGORITHMIC_DESIGN.md) | Safety envelope, high-cardinality state and quota boundaries |
@@ -211,7 +213,8 @@ for constraints, trade-offs, proof outline, and benchmark evidence.
 ```
 
 Modules: `core` (engine and policy compilation), `api` (facade), `adapters:resilience4j`
-(optional real Resilience4j 2.x functional decorators and compositional integration), `examples`, `benchmarks`, and `test`.
+(optional real Resilience4j 2.x functional decorators and compositional integration),
+`adapters:spring-boot-starter` (optional Spring Boot MVC and non-web auto-configuration), `examples`, `benchmarks`, and `test`.
 
 See [algorithmic design](docs/ALGORITHMIC_DESIGN.md), [tuning](docs/TUNING_GUIDE.md),
 [examples](docs/EXAMPLES.md), and the [hardening audit](docs/HARDENING_AUDIT.md).

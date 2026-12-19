@@ -1,0 +1,11 @@
+policies:
+  - id: order-route
+    limitPerSecond: 0.001
+    burst: 2
+    match: {route: '/orders/*'}
+    keyBy: [policy]
+  - id: account
+    limitPerSecond: 0.001
+    burst: 1
+    match: {route: '/orders/*'}
+    keyBy: ['attribute:account']

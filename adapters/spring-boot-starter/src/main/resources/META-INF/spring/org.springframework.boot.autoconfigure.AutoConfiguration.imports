@@ -1,0 +1,2 @@
+io.fluxgate.spring.boot.FluxGateAutoConfiguration
+io.fluxgate.spring.boot.FluxGateMvcAutoConfiguration
