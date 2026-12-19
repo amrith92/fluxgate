@@ -1,6 +1,7 @@
 # Examples
 
-Run the demo server or compositional adapter example using the Gradle examples module.
+Run the demo server or compositional Resilience4j example using the Gradle examples module.
+See [getting started](GETTING_STARTED.md) and [Resilience4j integration](RESILIENCE4J.md) for runnable commands and supported contracts.
 See the README for an independent route, account and IP configuration.
 
 A fully evaluated binding list can be passed directly to the core limiter:

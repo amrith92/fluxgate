@@ -33,6 +33,36 @@ jobs:
       - name: Run build
         run: ./gradlew build :benchmarks:jmhClasses --continue --stacktrace
 
+      - name: Verify library publication and runnable integration (Java 21)
+        if: matrix.java == 21
+        run: |
+          ./gradlew :core:publishToMavenLocal :api:publishToMavenLocal :adapters:resilience4j:publishToMavenLocal -PreleaseVersion=0.1.0-ci
+          python3 - <<'PYTHON'
+          import pathlib
+          import xml.etree.ElementTree as ET
+          base = pathlib.Path.home() / ".m2/repository/io/fluxgate"
+          ns = {"m": "http://maven.apache.org/POM/4.0.0"}
+          for name, expected in {
+              "core": set(),
+              "api": {"fluxgate-core"},
+              "resilience4j": {"fluxgate-api"},
+          }.items():
+              artifact = "fluxgate-" + name
+              path = base / artifact / "0.1.0-ci"
+              pom = ET.parse(path / (artifact + "-0.1.0-ci.pom"))
+              deps = {d.findtext("m:artifactId", namespaces=ns)
+                      for d in pom.findall("m:dependencies/m:dependency", ns)
+                      if d.findtext("m:groupId", namespaces=ns) == "io.fluxgate"}
+              assert deps == expected, (artifact, deps)
+              assert (path / (artifact + "-0.1.0-ci.jar")).is_file()
+          PYTHON
+          ./gradlew :examples:run --args=resilience4j > /tmp/fluxgate-example.log
+          cat /tmp/fluxgate-example.log
+          grep -q 'Account a: checkout payload' /tmp/fluxgate-example.log
+          grep -q 'Account a: HTTP 429' /tmp/fluxgate-example.log
+          grep -q 'Account b: checkout payload' /tmp/fluxgate-example.log
+          grep -q 'Account c: HTTP 429' /tmp/fluxgate-example.log
+
       - name: Traffic shape replay (Java 21)
         if: matrix.java == 21
         timeout-minutes: 10

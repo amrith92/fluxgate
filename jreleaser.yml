@@ -1,11 +1,11 @@
 project:
   name: fluxgate
   version: "{{ env.JRELEASER_PROJECT_VERSION }}"
-  description: "Fluxgate configuration toolkit for building declarative API observability."
+  description: "Embedded bounded-state rate limiter for Java."
   longDescription: |
-    Fluxgate provides core libraries and an API layer for configuring declarative
-    observability pipelines. Distributions published with this release contain the
-    compiled module JARs so they can be consumed directly from GitHub releases.
+    FluxGate provides local, compositional admission control for high-cardinality
+    Java workloads. Release assets contain compiled core, API and optional
+    Resilience4j integration JARs; transitive dependencies are not bundled.
   links:
     homepage: "https://github.com/{{ env.GITHUB_REPOSITORY }}"
     documentation: "https://github.com/{{ env.GITHUB_REPOSITORY }}#readme"
@@ -40,5 +40,7 @@ files:
       transform: fluxgate-core-{{projectVersion}}.jar
     - path: api/build/libs/api-{{projectVersion}}.jar
       transform: fluxgate-api-{{projectVersion}}.jar
+    - path: adapters/resilience4j/build/libs/resilience4j-{{projectVersion}}.jar
+      transform: fluxgate-resilience4j-{{projectVersion}}.jar
     - path: examples/build/libs/examples-{{projectVersion}}.jar
       transform: fluxgate-examples-{{projectVersion}}.jar

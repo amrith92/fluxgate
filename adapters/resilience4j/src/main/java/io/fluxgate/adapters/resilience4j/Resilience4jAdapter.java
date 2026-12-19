@@ -11,9 +11,10 @@ import java.util.Objects;
 import java.util.function.Function;
 
 /**
- * Adapter that exposes a {@link FluxGateLimiter} through a Resilience4j-style contract.
+ * Legacy adapter exposing a {@link FluxGateLimiter} through a two-step or single-call contract.
  * This module allows optional integrations to depend on FluxGate without forcing the
- * core module to take a dependency on adapter concerns.
+ * core module to take a dependency on adapter concerns. Prefer {@link FluxGateDecorators}
+ * for Resilience4j-compatible functional decorators.
  */
 public final class Resilience4jAdapter {
 
