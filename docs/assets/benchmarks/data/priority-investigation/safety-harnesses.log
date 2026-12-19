@@ -1,0 +1,8 @@
+PASS: 17 admission invariant scenarios
+PASS: pinned, alternative, lease, mixed concurrency and reserve invariants
+Random aggregate oracle: 800,000 events, 372,074 admitted, zero overshoot
+Concurrent phased oracle: 32,000 events, 3,200 admitted, zero overshoot
+Concurrent phased oracle: 32,000 events, 3,200 admitted, zero overshoot
+Local escrow invariants passed
+Adaptive paced migration: 10,000/10000 admitted, 15 slow, 11 rebalances
+Integrated escrow invariants passed

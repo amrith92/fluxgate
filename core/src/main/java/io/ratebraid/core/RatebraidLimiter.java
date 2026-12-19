@@ -40,6 +40,7 @@ public final class RatebraidLimiter {
     private final int depth;
     private final int width;
     private final int pinnedWaitSpins;
+    private final int compositeWaitSpins;
     private final Duration observationWindow;
     private final boolean emptyOnStart;
     private final LocalPermitEscrow escrow;
@@ -52,6 +53,7 @@ public final class RatebraidLimiter {
         depth = builder.sketchDepth;
         width = builder.sketchWidth;
         pinnedWaitSpins = builder.pinnedWaitSpins;
+        compositeWaitSpins = builder.compositeWaitSpins;
         observationWindow = builder.sliceWindow == null ? builder.rotationPeriod : builder.sliceWindow;
         if (maxPolicies <= 0 || capacity <= 0 || depth <= 0 || width <= 0
                 || observationWindow.toNanos() <= 0 || builder.rotationPeriod.toNanos() <= 0) {
@@ -632,7 +634,7 @@ public final class RatebraidLimiter {
         return 0;
     }
 
-    private static void acquireTargets(Target[] targets, int count) {
+    private void acquireTargets(Target[] targets, int count) {
         // The first lock may wait without holding anything. If a later stripe is
         // busy, release the acquired prefix instead of convoying a shared root.
         // Two retries at most; ordered blocking guarantees progress without a
@@ -646,7 +648,7 @@ public final class RatebraidLimiter {
                     continue;
                 }
                 if (previous == null) {
-                    ledger.acquireComposite();
+                    ledger.acquireComposite(compositeWaitSpins);
                 } else if (!ledger.lock.tryLock()) {
                     break;
                 }
@@ -662,7 +664,7 @@ public final class RatebraidLimiter {
         for (int i = 0; i < count; i++) {
             PermitLedger ledger = targets[i].ledger;
             if (ledger != null && ledger != previous) {
-                ledger.acquireComposite();
+                ledger.acquireComposite(compositeWaitSpins);
                 previous = ledger;
             }
         }
@@ -1054,6 +1056,7 @@ public final class RatebraidLimiter {
         private int sketchDepth = 4;
         private int sketchWidth = 1 << 16;
         private int pinnedWaitSpins;
+        private int compositeWaitSpins = 256;
         private int escrowWorkers;
         private long escrowReclaim;
         private boolean adaptiveEscrow;
@@ -1080,6 +1083,20 @@ public final class RatebraidLimiter {
                 throw new IllegalArgumentException("pinned wait spins must be between 0 and 1024");
             }
             pinnedWaitSpins = spins;
+            return this;
+        }
+
+        /**
+         * Bound spin attempts before blocking on each composite lock acquisition.
+         * The default preserves the established 256-spin policy; zero skips
+         * spin waiting. The ordered blocking fallback and atomicity are unchanged.
+         * Tune independently of pinned single-budget waiting.
+         */
+        public Builder withCompositeWaitSpins(int spins) {
+            if (spins < 0 || spins > 1024) {
+                throw new IllegalArgumentException("composite wait spins must be between 0 and 1024");
+            }
+            compositeWaitSpins = spins;
             return this;
         }
 

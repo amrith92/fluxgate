@@ -27,7 +27,9 @@ public final class ContendedAdmissionHarness {
         pinnedClockAndLease();
         alternativeAtomicity();
         laneIsolation();
-        concurrentMixedAdmissions();
+        for (int spins : new int[] {0, 32, 64, 256, 1024}) {
+            concurrentMixedAdmissions(spins);
+        }
         concurrentLanes();
         partitionedWorkerEntitlements();
         System.out.println("PASS: pinned, alternative, lease, mixed concurrency and reserve invariants");
@@ -59,6 +61,8 @@ public final class ContendedAdmissionHarness {
         require(p.checkNanos(42, 0) > 0, "spin cannot mint permits");
         expectInvalid(() -> RatebraidLimiter.builder().withPinnedWaitSpins(-1));
         expectInvalid(() -> RatebraidLimiter.builder().withPinnedWaitSpins(1025));
+        expectInvalid(() -> RatebraidLimiter.builder().withCompositeWaitSpins(-1));
+        expectInvalid(() -> RatebraidLimiter.builder().withCompositeWaitSpins(1025));
     }
 
     private static void latePinCannotResetDebt() {
@@ -158,8 +162,9 @@ public final class ContendedAdmissionHarness {
                 lane("duplicate", 2, 2), lane("bad-open", 2, 2), null));
     }
 
-    private static void concurrentMixedAdmissions() throws Exception {
-        var gate = RatebraidLimiter.builder().withPinnedWaitSpins(64).withShardCapacity(64)
+    private static void concurrentMixedAdmissions(int spins) throws Exception {
+        var gate = RatebraidLimiter.builder().withPinnedWaitSpins(64).withCompositeWaitSpins(spins)
+                .withShardCapacity(64)
                 .withSketch(4, 256).build();
         var policy = new LimitPolicy("mixed", 1, 31, 60);
         var shared = gate.bindPinned(policy, 42);

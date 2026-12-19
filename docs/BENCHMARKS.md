@@ -4,7 +4,8 @@ Ratebraid aims to bound high-cardinality state, enforce composed quotas without
 unsafe admissions, preserve legitimate goodput where trusted isolation is
 possible, and reduce admission overhead. This page presents measured evidence
 for the **1.0.0** release, including adverse results and limits. It is not a
-network or production load-test report.
+network or production load-test report. See the [follow-up performance investigation](PERFORMANCE_INVESTIGATION.md)
+for longer contention measurements and tuning sweeps.
 
 | Goal | Evidence | Result in these workloads |
 | --- | --- | --- |

@@ -1,0 +1,64 @@
+name: Admission latency and tuning investigation
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compare exact historical baseline and sweep tuning controls
+        run: benchmarks/run-priority-regressions.sh "$RUNNER_TEMP/priority-regressions"
+      - name: Upload benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: priority-regression-evidence
+          path: ${{ runner.temp }}/priority-regressions
+          if-no-files-found: error
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Sweep leakage under fixed entitlement
+        run: ./gradlew :core:admissionLaneLeakageSweep
+      - name: Sweep bounded-state dimensions
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=core/build/reports/admission-lanes/cardinality-tuning.csv
+          mkdir -p "$(dirname "$out")"
+          echo 'seed,depth,width,hot_capacity,primitive_array_bytes,distinct_offered,distinct_conservative_denials,hot_offered,hot_admitted,hot_policy_denials,hot_conservative_denials' > "$out"
+          for config in '2 131072 65536' '4 65536 65536' '8 32768 65536' '4 131072 65536' '4 262144 65536' '4 65536 4096'; do
+            read -r depth width capacity <<< "$config"
+            for seed in 93217 94226 95235; do
+              ./gradlew -q :core:cardinalityTuningExperiment -PcardinalityDepth="$depth" \
+                -PcardinalityWidth="$width" -PcardinalityCapacity="$capacity" -PcardinalitySeed="$seed" | tee -a "$out"
+            done
+          done
+          test "$(wc -l < "$out")" -eq 19
+      - name: Upload exact-shadow replay evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: bounded-state-and-lane-sweeps
+          path: |
+            core/build/reports/admission-lanes/leakage-sweep.csv
+            core/build/reports/admission-lanes/cardinality-tuning.csv
+          if-no-files-found: error

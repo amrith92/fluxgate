@@ -79,3 +79,7 @@ acceptance gates. Replay uses logical workloads and does not measure end-to-end
 downstream success.
 
 For CPU instruction hotspots, use the [optional Instructive integration](../docs/PROFILING.md).
+
+## Priority regression investigation
+
+Run `benchmarks/run-priority-regressions.sh /path/to/results` from the repository root for the opt-in longer same-runner contention comparison and parameter sweeps. The manual GitHub Actions workflow also runs the exact-shadow sizing and leakage sweeps. See [measured results and limitations](../docs/PERFORMANCE_INVESTIGATION.md).

@@ -1,0 +1,21 @@
+suite,benchmark,parameters,mode,threads,forks,warmup_iterations,warmup_time,measurement_iterations,measurement_time,score,score_unit,p50_ns,p99_ns,p999_ns,allowed_events,denied_events,allocation_B_per_op
+historical-primitive,AdmissionPathBenchmark.boundComposite,,sample,4,3,2,2 s,3,2 s,8584.554772559652,ns/op,761.0,114432.0,279040.0,8881432.0,0.0,6.43395360457084
+historical-primitive,AdmissionPathBenchmark.boundUnique,,sample,4,3,2,2 s,3,2 s,799.8315729598792,ns/op,301.0,12512.0,73216.0,157662214.0,0.0,0.8330891921382391
+release,AdmissionPathBenchmark.boundComposite,,sample,4,3,2,2 s,3,2 s,2797.7631645559395,ns/op,1242.0,24544.0,192000.0,36153623.0,0.0,0.5201177959074652
+release,AdmissionPathBenchmark.boundUnique,,sample,4,3,2,2 s,3,2 s,918.4796890361039,ns/op,311.0,12336.0,67840.0,154348217.0,0.0,0.8237631240443679
+composite-spins,ContentionTuningBenchmark.composite,spins=0,sample,4,2,2,1 s,3,2 s,4812.04427455465,ns/op,431.0,83584.0,216832.0,12312606.0,0.0,2.650548765186342
+composite-spins,ContentionTuningBenchmark.composite,spins=32,sample,4,2,2,1 s,3,2 s,2700.965582332169,ns/op,642.0,61504.0,170496.0,27705385.0,0.0,0.9397899230237542
+composite-spins,ContentionTuningBenchmark.composite,spins=64,sample,4,2,2,1 s,3,2 s,2987.054017744803,ns/op,862.0,58816.0,167680.0,24042634.0,0.0,0.9507935693304773
+composite-spins,ContentionTuningBenchmark.composite,spins=256,sample,4,2,2,1 s,3,2 s,2553.635417806393,ns/op,1262.0,14560.0,146094.59200006723,24369647.0,0.0,0.4906831997208218
+escrow-burst,EscrowBurstBenchmark.twoAggregates,burst=1;mode=scalar,sample,4,2,1,1 s,2,1 s,2640.636244052248,ns/op,851.0,24544.0,187214.84799999,8571641.0,3492612.0,0.6046945415259255
+escrow-burst,EscrowBurstBenchmark.twoAggregates,burst=1;mode=guarded,sample,4,2,1,1 s,2,1 s,2871.892006749251,ns/op,952.0,26080.0,173819.1360000372,10929165.0,0.0,0.6643209496301822
+escrow-burst,EscrowBurstBenchmark.twoAggregates,burst=1;mode=forced,sample,4,2,1,1 s,2,1 s,4970.5379024067515,ns/op,441.0,85888.0,202255.87200000882,4502931.0,0.0,4.227809696626053
+escrow-burst,EscrowBurstBenchmark.twoAggregates,burst=32;mode=scalar,sample,4,2,1,1 s,2,1 s,1902.4868987592442,ns/op,782.0,16016.0,127198.46400001645,13744329.0,0.0,0.4887245565780992
+escrow-burst,EscrowBurstBenchmark.twoAggregates,burst=32;mode=guarded,sample,4,2,1,1 s,2,1 s,409.0226931302027,ns/op,220.0,951.5100000000093,37526.46400000155,85362148.0,0.0,0.05715046359336021
+escrow-burst,EscrowBurstBenchmark.twoAggregates,burst=32;mode=forced,sample,4,2,1,1 s,2,1 s,408.7200893051386,ns/op,151.0,891.0,37376.0,88493651.0,0.0,0.05451166741395018
+sketch-depth,SketchTuningBenchmark.hot,depth=2,avgt,1,2,2,1 s,3,1 s,68.92582245689407,ns/op,,,,87121117.0,0.0,0.0005065273789675052
+sketch-depth,SketchTuningBenchmark.hot,depth=4,avgt,1,2,2,1 s,3,1 s,76.93775357043641,ns/op,,,,78142093.0,0.0,0.0005650474205778415
+sketch-depth,SketchTuningBenchmark.hot,depth=8,avgt,1,2,2,1 s,3,1 s,92.97111040932374,ns/op,,,,64636551.0,0.0,0.0006807330044343242
+sketch-depth,SketchTuningBenchmark.unique,depth=2,avgt,1,2,2,1 s,3,1 s,180.34693706033462,ns/op,,,,33363255.0,0.0,0.0013238908240169572
+sketch-depth,SketchTuningBenchmark.unique,depth=4,avgt,1,2,2,1 s,3,1 s,231.64965464202476,ns/op,,,,26258768.0,0.0,0.001700367536185966
+sketch-depth,SketchTuningBenchmark.unique,depth=8,avgt,1,2,2,1 s,3,1 s,337.5482836049278,ns/op,,,,17934911.0,0.0,0.0024806526605390534

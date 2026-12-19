@@ -52,9 +52,19 @@ public final class AdmissionLaneExperiment {
     }
 
     public static void main(String[] args) throws IOException {
+        if (args.length < 1 || args.length > 2 || (args.length == 2 && !"--leakage-sweep".equals(args[1]))) {
+            throw new IllegalArgumentException("usage: AdmissionLaneExperiment CSV [--leakage-sweep]");
+        }
         Path output = Path.of(args[0]);
         Files.createDirectories(output.toAbsolutePath().getParent());
         try (var report = new PrintWriter(Files.newBufferedWriter(output))) {
+            if (args.length == 2 && "--leakage-sweep".equals(args[1])) {
+                leakageSweep(report);
+                if (report.checkError()) {
+                    throw new IOException("admission-lane sweep write failed");
+                }
+                return;
+            }
             report.println("scenario,mode,seed,region,legit,legit_admitted,eligible_legit,eligible_legit_admitted,"
                     + "open_legit,open_legit_admitted,abuse,abuse_admitted,eligible_abuse,eligible_abuse_admitted,"
                     + "protected_permits,open_permits,excess_permits");
@@ -130,7 +140,38 @@ public final class AdmissionLaneExperiment {
         }
     }
 
+    private static void leakageSweep(PrintWriter report) {
+        report.println("seed,region,configured_leakage,legit,legit_admitted,eligible_legit,"
+                + "eligible_legit_admitted,abuse,abuse_admitted,eligible_abuse,eligible_abuse_admitted");
+        for (int trial = 0; trial < 3; trial++) {
+            long seed = 93217L + trial * 1009L;
+            for (double leakage : new double[] {0d, 0.00025d, 0.0005d, 0.001d, 0.0025d, 0.005d, 0.01d}) {
+                Result total = new Result();
+                for (int region = 0; region < REGIONS.length; region++) {
+                    Result result = replay(Scenario.FLOOD, Mode.SHARED_EXCESS, seed, region, true, leakage);
+                    total.add(result);
+                    printLeakage(report, seed, REGIONS[region], leakage, result);
+                }
+                require(total.legit == 7200 && total.abuse == 2_400_000, "same offered trace in leakage sweep");
+                require(total.legitAdmitted + total.abuseAdmitted <= 12_040, "sweep aggregate envelope");
+                require(total.legitAdmitted + total.abuseAdmitted
+                        == total.protectedPermits + total.openPermits + total.excessPermits, "sweep lane accounting");
+                printLeakage(report, seed, "all", leakage, total);
+            }
+        }
+    }
+
+    private static void printLeakage(PrintWriter report, long seed, String region, double leakage, Result r) {
+        report.printf(Locale.ROOT, "%d,%s,%.6f,%d,%d,%d,%d,%d,%d,%d,%d%n",
+                seed, region, leakage, r.legit, r.legitAdmitted, r.eligibleLegit, r.eligibleLegitAdmitted,
+                r.abuse, r.abuseAdmitted, r.eligibleAbuse, r.eligibleAbuseAdmitted);
+    }
+
     private static Result replay(Scenario scenario, Mode mode, long seed, int region, boolean full) {
+        return replay(scenario, mode, seed, region, full, mode.leakage);
+    }
+
+    private static Result replay(Scenario scenario, Mode mode, long seed, int region, boolean full, double leakage) {
         long regionSeed = seed + 100_003L * region;
         var benignShape = scenario == Scenario.BENIGN_SPIKY
                 ? TrafficShapeExperiment.Shape.SPIKY : TrafficShapeExperiment.Shape.EXPECTED;
@@ -162,7 +203,7 @@ public final class AdmissionLaneExperiment {
                     f--;
                     int ordinal = floodOrdinal++;
                     int source = 1000 + ordinal % 65_536;
-                    engine.process(true, signal(regionSeed, source) < mode.leakage,
+                    engine.process(true, signal(regionSeed, source) < leakage,
                             source, 2000 + ordinal % 65_536, now);
                 }
             }
