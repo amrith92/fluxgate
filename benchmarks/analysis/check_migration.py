@@ -19,11 +19,19 @@ def check_work(key, row):
     attempts = values["slow"] + denied
     bound = min(admitted, demand, batch) + denied
     offers = values["legit"]
-    width = 1 if mode == "gated" else workers
+    width = 1 if mode in ("gated", "incremental") else workers
     expected = (attempts, bound, offers + width * attempts, offers + width * bound)
     actual = tuple(values[name] for name in ("global_attempts", "attempt_bound", "lock_calls", "lock_bound"))
     if expected != actual or attempts > bound or bound >= offers:
         raise ValueError(f"invalid or vacuous work bound for {key}: {expected}, {actual}")
+    visits = values["worker_visits"]
+    if mode == "incremental":
+        # Two escrow budgets per offer at most. Visits include the borrower,
+        # prefix + sample suffix, decreases and increases. Abort is cheaper.
+        if not attempts <= visits <= attempts * (1 + 6 * (workers - 1)):
+            raise ValueError(f"invalid incremental visit count for {key}")
+    elif visits:
+        raise ValueError(f"unexpected incremental visits for {key}")
     if mode == "conservation":
         charges = values["charges"]
         resets = values["exchanges"] + values["resets"]
@@ -57,6 +65,14 @@ def check_pair(key, base, trial):
         raise ValueError(f"abuse admissions rose on {key}")
 
 
+def check_incremental(key, baseline, candidate):
+    check_pair(key, baseline, candidate)
+    fields = ("legit_admitted", "fast", "slow", "denied", "cached_denied",
+              "transferred_nano_permits", "rebalances")
+    if any(candidate[f] != baseline[f] for f in fields):
+        raise ValueError(f"incremental decisions changed on {key}")
+
+
 def check_gated(key, baseline, candidate):
     for field in baseline.keys() - {"lock_calls", "lock_bound"}:
         if candidate[field] != baseline[field]:
@@ -67,7 +83,7 @@ def check_replay(path, holdout=False):
     with open(path, newline="") as src:
         pairs = {}
         for row in csv.DictReader(src):
-            if row["mode"] not in ("adaptive-16", "coalesced", "gated"):
+            if row["mode"] not in ("adaptive-16", "coalesced", "gated", "incremental"):
                 continue
             key = (row["shape"], int(row["seed"]), row["mode"])
             if key in pairs:
@@ -75,11 +91,12 @@ def check_replay(path, holdout=False):
             pairs[key] = {k: int(v) for k, v in row.items() if k not in ("shape", "mode")}
     shapes = ("BALANCED", "SKEWED", "MIGRATING", "SPIKY", "OPEN_FLOOD", "INDISTINGUISHABLE")
     seeds = HOLDOUT_SEEDS if holdout else (93217, 17971, 41729)
-    if len(pairs) != len(shapes) * len(seeds) * 3:
+    if len(pairs) != len(shapes) * len(seeds) * 4:
         raise ValueError("incomplete paired replay")
     for shape in shapes:
         for seed in seeds:
             check_pair((shape, seed), pairs[shape, seed, "adaptive-16"], pairs[shape, seed, "coalesced"])
+            check_incremental((shape, seed), pairs[shape, seed, "adaptive-16"], pairs[shape, seed, "incremental"])
             check_gated((shape, seed), pairs[shape, seed, "adaptive-16"], pairs[shape, seed, "gated"])
 
 
@@ -99,7 +116,7 @@ def check_traffic(baseline, candidate, exact=False):
     for key, (offered, admitted) in after.items():
         offers, previous = before[key]
         if exact and admitted != previous:
-            raise ValueError(f"gated traffic changed on {key}")
+            raise ValueError(f"escrow traffic changed on {key}")
         if offered != offers or (admitted < previous if key[-1].endswith("_legitimate") else admitted > previous):
             raise ValueError(f"traffic regression on {key}: {before[key]} -> {after[key]}")
 
@@ -116,11 +133,13 @@ def check(path, integrated=False, holdout=False):
         original = result
         expected = {(n, ms, seed, "adaptive-16") for n in (2, 4, 8) for ms in (25, 100, 500, 1000, 5000)
                     for seed in HOLDOUT_SEEDS}
-    extra = {(*key[:3], mode) for key in expected for mode in ("coalesced", "gated")}
+    extra = {(*key[:3], mode) for key in expected for mode in ("coalesced", "gated", "incremental")}
     if (not holdout and set(original) != expected) or set(result) != expected | extra:
         raise ValueError("missing or unexpected worker count, period, seed or mode")
     for key, data in result.items():
         reference = key if key in expected else (*key[:3], "adaptive-16")
+        if key[-1] == "incremental":
+            check_incremental(key, result[reference], data)
         if key[-1] == "gated":
             check_gated(key, result[reference], data)
         if key[-1] == "coalesced":
@@ -140,9 +159,11 @@ def check(path, integrated=False, holdout=False):
     for mode in sorted({k[-1] for k in result}):
         rows = [v for key, v in result.items() if key[-1] == mode]
         totals = {k: sum(v[k] for v in rows) for k in
-                  ("legit", "legit_admitted", "slow", "global_attempts", "attempt_bound", "lock_calls", "lock_bound")}
+                  ("legit", "legit_admitted", "slow", "global_attempts", "attempt_bound", "lock_calls", "lock_bound", "worker_visits")}
         summary[mode] = totals
         print(f"{path} {mode}: {totals}")
+    if summary["incremental"]["lock_calls"] >= summary["adaptive-16"]["lock_calls"]:
+        raise ValueError("incremental mode did not reduce exclusive acquisitions")
     if summary["gated"]["lock_calls"] >= summary["adaptive-16"]["lock_calls"]:
         raise ValueError("the gate did not reduce exclusive acquisitions")
     for metric in ("global_attempts", "lock_calls"):
@@ -172,5 +193,5 @@ if __name__ == "__main__":
     check_replay(path.with_name("replay.csv"), holdout=holdout)
     if len(sys.argv) > 2 and not holdout:
         check_traffic(sys.argv[2], sys.argv[3])
-        if len(sys.argv) == 5:
-            check_traffic(sys.argv[2], sys.argv[4], exact=True)
+        for path in sys.argv[4:]:
+            check_traffic(sys.argv[2], path, exact=True)

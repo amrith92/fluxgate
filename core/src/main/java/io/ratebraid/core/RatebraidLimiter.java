@@ -76,7 +76,7 @@ public final class RatebraidLimiter {
         minimumEscrowBurst = builder.escrowWorkers * builder.minimumBurstPerWorker;
         escrow = builder.escrowWorkers == 0 ? null : new LocalPermitEscrow(builder.escrowWorkers,
                 builder.escrowReclaim, builder.adaptiveEscrow, builder.conservationEscrow,
-                builder.coalescedEscrow, builder.gatedEscrow, maxPolicies,
+                builder.coalescedEscrow, builder.gatedEscrow, builder.incrementalEscrow, maxPolicies,
                 builder.escrowClock,
                 observationWindow.toNanos());
         builder.policies.forEach(this::registerPolicy);
@@ -139,7 +139,7 @@ public final class RatebraidLimiter {
             escrow.unlockWorker(worker);
         }
         if (retry == LocalPermitEscrow.NEED_GLOBAL) {
-            escrow.enterGlobal();
+            escrow.enterReclaim(worker);
             try {
                 now = escrow.now();
                 var grant = allocation.snapshot(now);
@@ -150,7 +150,7 @@ public final class RatebraidLimiter {
                 }
                 escrow.record(worker, true, retry, false);
             } finally {
-                escrow.leaveGlobal();
+                escrow.leaveReclaim();
             }
         }
         record(retry, estimator.recordLocalPermits(1L, now));
@@ -180,6 +180,10 @@ public final class RatebraidLimiter {
             throw new IllegalStateException("local escrow is not enabled");
         }
         return escrow.stats();
+    }
+
+    long escrowWorkerVisits() {
+        return escrow.workerVisits();
     }
 
     int escrowExclusiveCount() {
@@ -471,8 +475,8 @@ public final class RatebraidLimiter {
         int worker = workerFor(workspace);
         Target[] targets = workspace.targets;
         int count = workspace.count;
-        // Escrow locks are the first rank; conventional locks follow in their
-        // existing canonical order. Never upgrade a held worker lock to global.
+        // Incremental mixed transactions rank conventional locks first. Other
+        // pools rank escrow first. Never upgrade a worker lock in place.
         if (workspace.hasConventional) {
             acquireMixed(targets, count, worker, false);
         } else {
@@ -494,7 +498,7 @@ public final class RatebraidLimiter {
             if (workspace.hasConventional) {
                 acquireMixed(targets, count, worker, true);
             } else {
-                escrow.enterGlobal();
+                escrow.enterReclaim(worker);
             }
             try {
                 retry = attemptEscrowWorkspace(workspace, worker, true);
@@ -503,7 +507,7 @@ public final class RatebraidLimiter {
                 if (workspace.hasConventional) {
                     releaseTargets(targets, count);
                 }
-                escrow.leaveGlobal();
+                escrow.leaveReclaim();
             }
         }
         record(retry, estimator.recordLocalPermits(1L, workspace.effectiveNow));
@@ -511,6 +515,18 @@ public final class RatebraidLimiter {
     }
 
     private void acquireMixed(Target[] targets, int count, int worker, boolean global) {
+        // Incremental visits can occur after keyed preparation. All mixed
+        // operations in this pool take keyed stripes first, so no worker
+        // waits for a stripe while a writer waits for that worker.
+        if (escrow.incremental()) {
+            acquireTargets(targets, count);
+            if (global) {
+                escrow.enterReclaim(worker);
+            } else {
+                escrow.lockWorker(worker);
+            }
+            return;
+        }
         // Avoid convoying a worker or the entire pool while a keyed stripe is
         // occupied. Bound retries; blocking in total rank order is the fallback.
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -1214,6 +1230,7 @@ public final class RatebraidLimiter {
         private boolean conservationEscrow;
         private boolean coalescedEscrow;
         private boolean gatedEscrow;
+        private boolean incrementalEscrow;
         private boolean conservationLedger;
         private long minimumBurstPerWorker = 8;
         private LongSupplier escrowClock = System::nanoTime;
@@ -1246,6 +1263,13 @@ public final class RatebraidLimiter {
         /** Opt in to integer nano-permit accounting. Leased generations start empty. */
         public Builder withConservationLedger() {
             conservationLedger = true;
+            return this;
+        }
+
+        /** Experimental adaptive-16 with one selected donor at a time. */
+        public Builder withIncrementalEscrow(int workers) {
+            withLocalEscrow(workers, 16, true, 8);
+            incrementalEscrow = true;
             return this;
         }
 
@@ -1294,6 +1318,7 @@ public final class RatebraidLimiter {
             conservationEscrow = false;
             coalescedEscrow = false;
             gatedEscrow = false;
+            incrementalEscrow = false;
             this.minimumBurstPerWorker = minimumBurstPerWorker;
             return this;
         }

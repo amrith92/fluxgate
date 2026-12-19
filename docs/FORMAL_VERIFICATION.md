@@ -216,7 +216,7 @@ conservative implementation. `grantResetFloor` bounds the new origin for
 a shrinking grant and `fullOwnerExchange` proves credit conservation.
 
 The [synchronization proof and measurements](SYNCHRONIZATION.md) add
-27 audited theorems. For a pool of arbitrary size `writerExclusion`
+34 audited theorems. For a pool of arbitrary size `writerExclusion`
 rules out any admitted local inside a completed scan. `withdrawTotal`
 proves the cyclic peer loop removes at most the requested amount and
 `gatedDebit` proves the net debit equals one permit after reclaim.
@@ -230,3 +230,17 @@ if the writer skips draining or a worker checks the gate before publishing.
 TLC finds a violation of `Conservation` in each deliberately broken model.
 These are safety checks. They do not verify JVM scheduling, the JDK
 synchronizer implementation, starvation freedom or wall-clock latency.
+
+For incremental reconciliation, Lean checks the loan invariant across
+arbitrary finite sequences of bounded refill, local spend, reservation
+and refund. It derives exact refund and one-permit commit accounting.
+The staged share proof assumes componentwise bounds for each phase.
+The visit theorem sums per-budget traversal bounds. Java replays
+independently reconstruct earned credit from actual settlement times.
+
+The Incremental TLA+ model explores 1,311 states for a borrower, two
+peers, bounded concurrent refill, split local spending and commit or
+abort. Removing the selected peer drain or refunding a committed loan
+violates conservation. The model assumes one coordinator and projects
+a failed sibling as an abort. It does not model JVM memory ordering,
+lease installation or a complete Java refinement.

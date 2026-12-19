@@ -271,3 +271,76 @@ All measured requests include an escrowed root. Contended mixed-lock retries,
 concurrent changes between local and global preparation, alternative lanes
 and lease transitions require additional accounting. These proofs do not
 establish Java memory-model refinement or timing bounds.
+
+## Incremental reconciliation
+
+Opt in with `withIncrementalEscrow(workers)` on either builder or
+`LocalPermitEscrow.incrementalAdaptive16(workers, budgets)` for standalone use.
+The integrated path keeps the eight-per-worker scalar fallback. The new
+mode retains the adaptive-16 reserve and demand controller.
+
+A single coordinator serializes slow requests. It selects the borrower
+and at most one peer at a time with a volatile bit mask. The local slot
+publishes activity before reading its bit. The coordinator sets the bit
+before checking for activity. A peer can resume local work as soon as
+its bit clears. A contender waits without holding its worker slot.
+In incremental mode all mixed transactions acquire conventional stripes
+in canonical order before taking a worker or the coordinator. A local
+miss drops both ranks before retry. This order is fixed per pool.
+
+* Visit peers cyclically until the deficit and up to 16 extra permits
+  fit, or until all peers have contributed. An unfunded request needs
+  the complete scan before it can cache a deficit.
+* Remove the same amount from donor credit and cap. This preserves room
+  for refund even during concurrent refill. Commit spends one permit
+  and restores the lent cap. Abort and unchosen alternatives restore
+  credit and cap by addition, preserving intervening local spending.
+* At a rebalance reuse prefix samples and read the remaining workers
+  individually. Apply decreases first, then increases. Between rounds
+  each cap and rate is the smaller of its old and new values. Expanding
+  workers start no earlier than the latest old settlement. Discarding
+  fractional residues or elapsed refill can be conservative.
+* For bursts smaller than the worker count no equal shard holds a full
+  permit. Only the coordinator settles those balances. They remain split
+  and still incur a full arithmetic sweep on each uncached miss.
+
+Registration, grant transitions and consistent snapshots still fence
+the pool. Ordinary reclaim has no pool-wide gate. With two workers a
+borrower and a donor already span the pool. A busy selected peer, shared
+keyed stripe or another slow request can still delay admission. No
+starvation or wall-clock bound follows.
+
+### Measuring the work
+
+In the single-driver replay with T offers and G attempts, exclusive
+acquisitions are T + G. The separate worker_visits column counts each
+borrower and donor activity check including revisits. For N workers and
+at most B short budgets per attempt there are at most
+G × (1 + 3B(N − 1)) visits. Reservation and sampling together cover one
+traversal, shrink and growth at most two more. Abort needs at most two.
+The bound excludes retries, local checks, diagnostic snapshots, grant
+fences and keyed locks. Each visit includes mask publication and can
+wait. Counting only mutexes understates work.
+
+| Migration matrix | Adaptive-16 mutexes | Incremental mutexes | Incremental visits | Both admitted |
+|---|---:|---:|---:|---:|
+| Standalone | 396,562 | 315,497 | 222,260 | 301,584 |
+| Integrated | 341,390 | 308,146 | 87,410 | 301,584 |
+| Additional standalone | 989,985 | 787,539 | 476,187 | 752,235 |
+| Additional integrated | 843,723 | 768,141 | 170,815 | 752,235 |
+
+Original integrated adaptive-16 took 39,734 worker locks during reclaim.
+The 87,410 incremental visits include repeated selections, so less
+simultaneous exclusion does not imply fewer synchronization operations.
+All paired admission totals and transfer amounts matched. Lazy settlement
+can change intermediate potential and bound counters.
+
+Run `bash benchmarks/run-conservation-regressions.sh` to reproduce the
+paired matrices, traffic checks and JMH smoke tests. The new
+`SelectiveReclaimBenchmark.overlap` group separates one borrower from
+three other callers using a different budget in the same pool. There are
+four borrower requests per simulated millisecond, two permits per shard
+and a real peer transfer on the third request. This complements the tiny
+burst benchmark where all callers need the coordinator. Check both roles
+and p99.9 before considering rollout. Synthetic clock time controls refill
+only. JMH measures elapsed wall time.

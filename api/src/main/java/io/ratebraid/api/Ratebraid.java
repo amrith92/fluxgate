@@ -62,7 +62,9 @@ public final class Ratebraid {
         if (builder.conservationLedger) {
             engineBuilder.withConservationLedger();
         }
-        if (builder.gatedEscrow) {
+        if (builder.incrementalEscrow) {
+            engineBuilder.withIncrementalEscrow(builder.escrowWorkers);
+        } else if (builder.gatedEscrow) {
             engineBuilder.withGatedEscrow(builder.escrowWorkers);
         } else if (builder.coalescedEscrow) {
             engineBuilder.withCoalescedEscrow(builder.escrowWorkers);
@@ -179,6 +181,7 @@ public final class Ratebraid {
         private boolean conservationEscrow;
         private boolean coalescedEscrow;
         private boolean gatedEscrow;
+        private boolean incrementalEscrow;
         private int pinnedWaitSpins = -1;
         private long minimumBurstPerWorker = 8;
         private int maxPolicies = 32;
@@ -281,6 +284,13 @@ public final class Ratebraid {
             return this;
         }
 
+        /** Experimental adaptive-16 with one selected donor at a time. */
+        public Builder withIncrementalEscrow(int workers) {
+            withLocalEscrow(workers, 16, true, 8);
+            incrementalEscrow = true;
+            return this;
+        }
+
         /** Experimental adaptive-16 with one writer gate instead of locking every worker. */
         public Builder withGatedEscrow(int workers) {
             withLocalEscrow(workers, 16, true, 8);
@@ -319,6 +329,7 @@ public final class Ratebraid {
             conservationEscrow = false;
             coalescedEscrow = false;
             gatedEscrow = false;
+            incrementalEscrow = false;
             this.minimumBurstPerWorker = minimumBurstPerWorker;
             return this;
         }

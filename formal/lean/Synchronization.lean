@@ -428,6 +428,109 @@ theorem gatedWork (n k : Nat) (hk : 0 < k) {s t : List Cell} {es : List Event}
   · rw [lockAccounting, lockAccounting, Nat.one_mul]
     omega
 
+/- Incremental reclaim, projected onto a single budget. All arithmetic
+   below is in nano-permits. Local spending and bounded refill can occur
+   between visits. A loan takes equal credit and burst headroom. -/
+theorem takeLoan (x c a : Nat) (fits : x ≤ c) (funded : a ≤ x) :
+    x - a ≤ c - a ∧ x - a + a = x ∧ c - a + a = c := by omega
+
+theorem refundLoan (free held cap : Nat) (fits : free ≤ cap) :
+    free + held ≤ cap + held ∧ free + held - held = free := by omega
+
+inductive LoanRun : Nat → Nat → Nat → Nat → Nat → Nat → Nat → Prop where
+  | start {x c} : x ≤ c → LoanRun x c x c 0 0 0
+  | reserve {x c f k h e s a} : LoanRun x c f k h e s → a ≤ f →
+      LoanRun x c (f-a) (k-a) (h+a) e s
+  | spend {x c f k h e s a} : LoanRun x c f k h e s → a ≤ f →
+      LoanRun x c (f-a) k h e (s+a)
+  | earn {x c f k h e s a} : LoanRun x c f k h e s → f+a ≤ k →
+      LoanRun x c (f+a) k h (e+a) s
+  | refund {x c f k h e s a} : LoanRun x c f k h e s → a ≤ h →
+      LoanRun x c (f+a) (k+a) (h-a) e s
+
+/-- Aggregate of arbitrary donors at any visit boundary. Earned counts
+    only refill actually accepted under the reduced caps. -/
+theorem loanInvariant {x c f k h e s : Nat} (r : LoanRun x c f k h e s) :
+    f ≤ k ∧ k + h = c ∧ f + h + s = x + e := by
+  induction r <;> omega
+
+theorem abortLoans {x c f k h e s : Nat} (r : LoanRun x c f k h e s) :
+    f + h ≤ c ∧ f + h + s = x + e := by
+  have := loanInvariant r
+  omega
+
+/-- All affected budgets must prepare first. For each committed budget,
+    the borrower keeps only the funded remainder after one debit. -/
+theorem commitLoans {x c f k h e s y cap : Nat} (r : LoanRun x c f k h e s)
+    (short : y < unit) (ready : unit ≤ y + h)
+    (limited : h ≤ unit - y + min (16 * unit) cap) :
+    let moved := h - (unit - y)
+    moved ≤ cap ∧ moved ≤ 16 * unit ∧ f ≤ c ∧
+      f + moved + s + unit = x + e + y := by
+  have := loanInvariant r
+  dsimp only
+  omega
+
+/-- Every partial first pass stays below the old grant. Every partial
+    second pass stays below the new grant. Applies to rate and cap. -/
+theorem stagedShares (old fresh : List Nat) (start finish : Nat)
+    (ho : old.sum = start) (hn : fresh.sum = finish)
+    (step : List Nat) (first : ∀ i : Nat, step[i]? = none ↔ old[i]? = none)
+    (next : ∀ i : Nat, step[i]? = none ↔ fresh[i]? = none)
+    (phase : (∀ i : Nat, step[i]?.getD 0 ≤ old[i]?.getD 0) ∨
+             (∀ i : Nat, step[i]?.getD 0 ≤ fresh[i]?.getD 0)) :
+    step.sum ≤ max start finish := by
+  have mono : ∀ a b : List Nat, (∀ i : Nat, a[i]? = none ↔ b[i]? = none) →
+      (∀ i : Nat, a[i]?.getD 0 ≤ b[i]?.getD 0) → a.sum ≤ b.sum := by
+    intro a
+    induction a with
+    | nil => intros; simp
+    | cons x xs ih =>
+      intro b eq le
+      cases b with
+      | nil => have := eq 0; simp at this
+      | cons y ys =>
+        have head : x ≤ y := by simpa using le 0
+        exact Nat.add_le_add head (ih ys (fun i => by simpa using eq (i+1))
+          (fun i => by simpa using le (i+1)))
+  rcases phase with h | h
+  · have := mono step old first h; omega
+  · have := mono step fresh next h; omega
+
+/-- One borrower visit and at most three traversals per short budget:
+    reserve plus sample suffix, decrease, increase. Aborts use at most two.
+    Each entry of rows is the list of peer visits per budget in a pass. -/
+theorem incrementalVisits (rows : List (List Nat)) (n width : Nat)
+    (work : ∀ row ∈ rows, row.length ≤ width ∧ ∀ v ∈ row, v ≤ 3 * (n-1)) :
+    total (fun row => 1 + row.sum) rows ≤ rows.length * (1 + width * (3 * (n-1))) := by
+  have per : ∀ row : List Nat, (∀ v ∈ row, v ≤ 3 * (n-1)) →
+      row.sum ≤ row.length * (3 * (n-1)) := by
+    intro row
+    induction row with
+    | nil => simp
+    | cons x xs ih =>
+      intro h
+      have hx := h x (by simp)
+      have hs := ih (fun v hv => h v (by simp [hv]))
+      simp only [List.sum_cons, List.length_cons, Nat.add_mul, Nat.one_mul]
+      omega
+  induction rows with
+  | nil => simp [total]
+  | cons row rs ih =>
+    have h := work row (by simp)
+    have hx := Nat.le_trans (per row h.2) (Nat.mul_le_mul_right _ h.1)
+    have hs := ih (fun a ha => work a (by simp [ha]))
+    simp only [total, List.map_cons, List.sum_cons, List.length_cons, Nat.add_mul, Nat.one_mul] at hs ⊢
+    omega
+
+#print axioms takeLoan
+#print axioms refundLoan
+#print axioms loanInvariant
+#print axioms abortLoans
+#print axioms commitLoans
+#print axioms stagedShares
+#print axioms incrementalVisits
+
 #print axioms scannedExcludesLocal
 #print axioms writerExclusion
 #print axioms withdrawTotal

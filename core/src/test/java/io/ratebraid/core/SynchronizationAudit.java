@@ -10,7 +10,7 @@ import static io.ratebraid.core.LocalPermitEscrowHarness.require;
 /** Check the premises and bounds in formal/lean/Synchronization.lean on every replay prefix. */
 final class SynchronizationAudit {
     static final String HEADER = ",global_denied,short,cuts,warm_drops,shortfall,drains,p_end,k,global_attempts,"
-            + "attempt_bound,lock_calls,lock_bound,charges,exchanges,resets,reset_cost,observations";
+            + "attempt_bound,lock_calls,lock_bound,charges,exchanges,resets,reset_cost,observations,worker_visits";
     private static final long K = 4;
     // A clock read starts each prepare pass in both implementations. Count
     // them independently of the admission statistics, including rejected work.
@@ -45,7 +45,9 @@ final class SynchronizationAudit {
     private final int workers;
     private final int budgets;
     private final int globalLocks;
+    private final LongSupplier visits;
     private long lockCalls;
+    private long previousVisits;
     private final long[] actual;
     private final long[] ideal;
     private LocalPermitEscrow.Balance[] before;
@@ -77,6 +79,13 @@ final class SynchronizationAudit {
     SynchronizationAudit(int workers, int budgets, boolean conservation, boolean gated,
                          Supplier<LocalPermitEscrow.Balance[]> balances,
                          Supplier<LocalPermitEscrow.Stats> counters) {
+        this(workers, budgets, conservation, gated, balances, counters, () -> 0);
+    }
+
+    SynchronizationAudit(int workers, int budgets, boolean conservation, boolean gated,
+                         Supplier<LocalPermitEscrow.Balance[]> balances,
+                         Supplier<LocalPermitEscrow.Stats> counters, LongSupplier visits) {
+        this.visits = visits;
         this.workers = workers;
         globalLocks = gated ? 1 : workers;
         this.conservation = conservation;
@@ -99,6 +108,13 @@ final class SynchronizationAudit {
         var stats = counters.get();
         require(clock.reads == 1 || clock.reads == 2, "unexpected prepare passes");
         boolean global = clock.reads == 2;
+        long currentVisits = visits.getAsLong();
+        long delta = currentVisits - previousVisits;
+        if (currentVisits != 0 || previousVisits != 0) {
+            require(global ? delta >= 1 && delta <= 1 + 6L * (workers - 1) : delta == 0,
+                    "wrong incremental worker visit count");
+        }
+        previousVisits = currentVisits;
         int expected = 1 + (global ? globalLocks : 0);
         require(clock.count == null || clock.locks == expected, "wrong number of exclusive escrow locks");
         lockCalls += clock.count == null ? expected : clock.locks;
@@ -172,7 +188,9 @@ final class SynchronizationAudit {
         for (int i = budget; i < before.length; i += budgets) {
             var old = before[i];
             var next = after[i];
-            long refill = FixedPointQuota.earned(now - old.last(), old.rate(), old.remainder(), old.cap());
+            require(next.last() == now || ((old.cap() == 0 || previousVisits > 0) && old.equals(next)),
+                    "unsettled peer changed");
+            long refill = FixedPointQuota.earned(next.last() - old.last(), old.rate(), old.remainder(), old.cap());
             settled += Math.min(old.cap(), old.credit() + refill);
             remaining += next.credit();
             capacity += old.cap();
@@ -227,6 +245,6 @@ final class SynchronizationAudit {
         return "," + globalDenied + "," + shortOffers + "," + cuts + "," + warmDrops + "," + shortfall + "," + drains
                 + "," + potential + "," + K + "," + attempts + "," + bound
                 + "," + lockCalls + "," + (offers + globalLocks * bound)
-                + "," + charges + "," + exchanges + "," + resets + "," + resetCost + "," + observations;
+                + "," + charges + "," + exchanges + "," + resets + "," + resetCost + "," + observations + "," + visits.getAsLong();
     }
 }

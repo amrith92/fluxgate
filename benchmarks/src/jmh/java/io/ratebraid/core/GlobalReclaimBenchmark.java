@@ -17,7 +17,7 @@ public class GlobalReclaimBenchmark {
     @Param({"4", "16", "64"})
     public int workers;
 
-    @Param({"adaptive16", "gated"})
+    @Param({"adaptive16", "gated", "incremental"})
     public String engine;
 
     private LocalPermitEscrow pool;
@@ -29,7 +29,8 @@ public class GlobalReclaimBenchmark {
         // aggregate budgets refill in one nanosecond between global passes.
         var budgets = List.of(new LocalPermitEscrow.Budget("root", 1_000_000_000, 1),
                 new LocalPermitEscrow.Budget("lane", 1_000_000_000, 1));
-        pool = engine.equals("gated") ? LocalPermitEscrow.gatedAdaptive16(workers, budgets)
+        pool = engine.equals("incremental") ? LocalPermitEscrow.incrementalAdaptive16(workers, budgets)
+                : engine.equals("gated") ? LocalPermitEscrow.gatedAdaptive16(workers, budgets)
                 : new LocalPermitEscrow(workers, 16, true, budgets);
         plan = pool.compose("root", "lane");
     }

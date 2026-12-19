@@ -192,6 +192,15 @@ class RatebraidBuilderTest {
         assertThrows(IllegalArgumentException.class, () -> Ratebraid.builder().withGatedEscrow(65));
     }
 
+    @Test
+    void incrementalAdaptiveEscrowIsOptIn() {
+        var policy = new LimitPolicy("aggregate", 1_000_000_000, 100, 60);
+        var gate = Ratebraid.builder().withPolicies(List.of(policy)).withIncrementalEscrow(4).build();
+        assertThat(gate.limiter().localEscrowEnabled()).isTrue();
+        assertThat(gate.newAdmissionSession(3).checkNanos(new PolicyContext(null, "/", Map.of()), 0)).isZero();
+        assertThrows(IllegalArgumentException.class, () -> Ratebraid.builder().withIncrementalEscrow(65));
+    }
+
     private record SimpleContext(String ip, String route) implements Ratebraid.RequestContext {
     }
 }

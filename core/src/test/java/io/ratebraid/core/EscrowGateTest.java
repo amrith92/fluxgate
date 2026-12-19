@@ -88,8 +88,13 @@ class EscrowGateTest {
 
     @Test
     void directGrantChangesFencePeerCredit() {
+        changes(RatebraidLimiter.builder().withGatedEscrow(4));
+        changes(RatebraidLimiter.builder().withIncrementalEscrow(4));
+    }
+
+    private void changes(RatebraidLimiter.Builder builder) {
         var clock = new AtomicLong();
-        var gate = RatebraidLimiter.builder().withGatedEscrow(4).withLeasedQuotaShare(1)
+        var gate = builder.withLeasedQuotaShare(1)
                 .withEscrowClock(clock::get).withEmptyStart(true).build();
         var root = gate.bindPinned(new LimitPolicy("root", 64, 64, 60), 1);
         assertTrue(root.isEscrowed(1));

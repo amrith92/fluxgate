@@ -11,7 +11,7 @@ import java.util.function.LongSupplier;
 
 /**
  * Bounded, exclusively owned JVM-local aggregate budgets. Local checks touch one
- * worker lock; atomic peer reclaim settles all shards before moving credit or
+ * worker lock; reclaim settles participating shards before moving credit or
  * refill entitlement. No external coordination or background task.
  */
 public final class LocalPermitEscrow {
@@ -53,6 +53,7 @@ public final class LocalPermitEscrow {
     private final Shard[] shards;
     private final Worker[] workers;
     private final EscrowGate gate;
+    private final Reconciliation incremental;
     // Rates are nano-permits/second, caps and credits are nano-permits.
     private final long[] rates;
     private final long[] caps;
@@ -104,9 +105,19 @@ public final class LocalPermitEscrow {
         return new LocalPermitEscrow(workers, 16, true, false, false, true, budgets, System::nanoTime);
     }
 
+    /** Incremental adaptive-16. Only selected workers yield to the coordinator. */
+    public static LocalPermitEscrow incrementalAdaptive16(int workers, List<Budget> budgets) {
+        return new LocalPermitEscrow(workers, 16, true, false, false, false, true, budgets, System::nanoTime);
+    }
+
     LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
                       boolean coalesced, boolean gated, List<Budget> budgets, LongSupplier clock) {
-        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, gated, definitions(budgets),
+        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, gated, false, budgets, clock);
+    }
+
+    LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
+                      boolean coalesced, boolean gated, boolean selective, List<Budget> budgets, LongSupplier clock) {
+        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, gated, selective, definitions(budgets),
                 clock, ONE, budgets.size());
         long now = clock.getAsLong();
         for (Budget budget : budgets) {
@@ -117,13 +128,14 @@ public final class LocalPermitEscrow {
 
     /** Internal pool: slots assigned to immutable pinned policy ledger ranks. */
     LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
-                      boolean coalesced, boolean gated, int capacity, LongSupplier clock, long observationNanos) {
-        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, gated, Map.of(),
+                      boolean coalesced, boolean gated, boolean selective, int capacity,
+                      LongSupplier clock, long observationNanos) {
+        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, gated, selective, Map.of(),
                 clock, observationNanos, capacity);
     }
 
     private LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
-                              boolean coalesced, boolean gated, Map<String, Integer> indexes,
+                              boolean coalesced, boolean gated, boolean selective, Map<String, Integer> indexes,
                               LongSupplier clock, long observationNanos, int capacity) {
         if (workerCount < 1 || workerCount > MAX_SHARDS || reclaimTokens < 0 || reclaimTokens > ONE
                 || capacity < 1 || capacity > MAX_BUDGETS || observationNanos <= 0) {
@@ -133,7 +145,11 @@ public final class LocalPermitEscrow {
         this.indexes = indexes;
         this.adaptive = adaptive;
         this.conservation = conservation;
-        gate = gated ? new EscrowGate(workerCount) : null;
+        if (selective && (gated || coalesced || conservation || !adaptive || reclaimTokens != 16)) {
+            throw new IllegalArgumentException("incremental mode requires adaptive-16");
+        }
+        gate = gated || selective ? new EscrowGate(workerCount, selective) : null;
+        incremental = selective ? new Reconciliation(capacity, workerCount) : null;
         richest = coalesced ? new Shard[capacity] : null;
         this.observationNanos = observationNanos;
         reclaimLimit = reclaimTokens * ONE;
@@ -155,7 +171,7 @@ public final class LocalPermitEscrow {
             if (gate != null) {
                 gate.initialize(w);
             }
-            Shard shard = new Shard(capacity, now, gated);
+            Shard shard = new Shard(capacity, now, gate != null);
             shards[w] = shard;
             workers[w] = new Worker(w);
         }
@@ -194,6 +210,10 @@ public final class LocalPermitEscrow {
      * refill across the transition; never carry a previous grant's entitlement.
      */
     void configure(int budget, long rate, long cap, long generation, long now) {
+        boolean fence = incremental != null && incremental.worker >= 0;
+        if (fence) {
+            gate.fenceGrant();
+        }
         if (cap < ONE) {
             rate = 0;
         }
@@ -212,6 +232,9 @@ public final class LocalPermitEscrow {
             shard.remainder[budget] = 0;
             shard.sampleStart[budget] = now;
             shard.samples[budget] = 0;
+        }
+        if (fence) {
+            gate.resumePeers();
         }
     }
 
@@ -293,7 +316,7 @@ public final class LocalPermitEscrow {
             } finally {
                 unlockWorker(index);
             }
-            enterGlobal();
+            enterReclaim(index);
             try {
                 long now = clock.getAsLong();
                 for (int b : selected) {
@@ -309,20 +332,24 @@ public final class LocalPermitEscrow {
                 record(index, true, 0, false);
                 return true;
             } finally {
-                leaveGlobal();
+                leaveReclaim();
             }
         }
     }
 
-    // Prepare and commit require local or global exclusion. The
+    // Prepare and commit require local or coordinator exclusion. The
     // enclosing limiter may combine these with its ordinary ledger locks.
     long prepareLocal(int worker, int budget, long now) {
         Shard local = shards[worker];
-        refill(local, budget, now);
+        // A sub-permit partition can never grant a local permit. Only the
+        // coordinator touches its cells, so even a full sweep needs no drain.
+        if (!coordinatorOnly(budget)) {
+            refill(local, budget, now);
+        }
         if (rates[budget] == 0) {
             return Long.MAX_VALUE;
         }
-        if (local.credit[budget] >= ONE) {
+        if (!coordinatorOnly(budget) && local.credit[budget] >= ONE) {
             return 0;
         }
         if (shards.length == 1) {
@@ -335,6 +362,9 @@ public final class LocalPermitEscrow {
     long prepareGlobal(int budget, long now, boolean composite) {
         if (rates[budget] == 0) {
             return Long.MAX_VALUE;
+        }
+        if (incremental != null && !coordinatorOnly(budget)) {
+            return incremental.prepare(budget, now);
         }
         long total = 0;
         Shard best = null;
@@ -351,6 +381,10 @@ public final class LocalPermitEscrow {
         if (total >= ONE) {
             return 0;
         }
+        return insufficient(budget, now, total);
+    }
+
+    private long insufficient(int budget, long now, long total) {
         // Remainders sum to less than N nano-permits. Optimistic deficit
         // bound is safe for a shared negative proof, even during rebalance.
         long missing = ONE - total - (shards.length - 1);
@@ -378,6 +412,10 @@ public final class LocalPermitEscrow {
 
     void commitGlobal(int worker, int budget, long now) {
         Shard local = shards[worker];
+        if (incremental != null && !coordinatorOnly(budget)) {
+            incremental.commit(budget, now);
+            return;
+        }
         if (conservation && local.credit[budget] < ONE) {
             exchangeFullOwner(local, budget);
         }
@@ -403,7 +441,8 @@ public final class LocalPermitEscrow {
         if (richest != null && missing == 0) {
             topUpSibling(local, richest[budget], budget);
         }
-        if (!conservation && adaptive && missing != 0 && now - lastRebalance[budget] >= REBALANCE_NANOS) {
+        if (incremental == null && !conservation && adaptive && missing != 0
+                && now - lastRebalance[budget] >= REBALANCE_NANOS) {
             rebalance(worker, budget, now);
         }
     }
@@ -450,8 +489,9 @@ public final class LocalPermitEscrow {
     }
 
     /**
-     * Rebalance only after successful global admission. All shards were settled
-     * at now by prepareGlobal. Partition future refill and cap exactly; preserve
+     * Rebalance only after successful global admission. The incremental
+     * path settles each shard when installing decreases. Other modes settle
+     * at now in prepareGlobal. Partition future refill and cap exactly; preserve
      * existing integer balances by moving cap-shrink surplus into headroom.
      * Unused fractional credit is discarded, never carried into a new rate.
      */
@@ -460,8 +500,10 @@ public final class LocalPermitEscrow {
         long totalWeight = 0;
         long maxWeight = 0;
         for (int i = 0; i < shards.length; i++) {
-            Shard shard = shards[i];
-            weights[i] = now - shard.sampleStart[budget] < SAMPLE_NANOS ? shard.samples[budget] : 0;
+            if (incremental == null) {
+                Shard shard = shards[i];
+                weights[i] = now - shard.sampleStart[budget] < SAMPLE_NANOS ? shard.samples[budget] : 0;
+            }
             totalWeight += weights[i];
             maxWeight = Math.max(maxWeight, weights[i]);
         }
@@ -501,12 +543,20 @@ public final class LocalPermitEscrow {
                 nextRate += rate - assignedRate;
                 nextCap += cap - assignedCap;
             }
+            if (incremental != null) {
+                incremental.nextRates[i] = nextRate;
+                incremental.nextCaps[i] = nextCap;
+                continue;
+            }
             setRate(shard, budget, nextRate);
             shard.cap[budget] = nextCap;
             shard.remainder[budget] = 0;
             long extra = Math.max(0, shard.credit[budget] - nextCap);
             shard.credit[budget] -= extra;
             surplus += extra;
+        }
+        if (incremental != null) {
+            incremental.redistribute(budget, now);
         }
         for (int step = 0; step < shards.length && surplus > 0; step++) {
             Shard shard = shards[(worker + step) % shards.length];
@@ -655,6 +705,235 @@ public final class LocalPermitEscrow {
             shard.remainder[b] = 0;
         }
         shard.credit[b] += add;
+    }
+
+    private boolean coordinatorOnly(int b) {
+        return incremental != null && shards.length > 1 && caps[b] < shards.length * ONE;
+    }
+
+    boolean incremental() {
+        return incremental != null;
+    }
+
+    // Sequential replay only. Counts borrower and every peer drain, even
+    // revisits for refunds, demand sampling and ownership changes.
+    long workerVisits() {
+        return incremental == null ? 0 : gate.visits();
+    }
+
+    void enterReclaim(int worker) {
+        if (incremental == null) {
+            enterGlobal();
+        } else {
+            gate.begin(worker);
+            incremental.worker = worker;
+        }
+    }
+
+    void leaveReclaim() {
+        if (incremental == null) {
+            leaveGlobal();
+        } else {
+            incremental.abortRemaining();
+            incremental.worker = -1;
+            gate.finish();
+        }
+    }
+
+    /**
+     * Single slow writer. Peers remain available between visits. A loan
+     * removes equal credit and cap, so a concurrent local refill cannot
+     * consume the space needed to refund an aborted composition. Workspaces
+     * are bounded by the pool configuration and reused under the writer.
+     */
+    private final class Reconciliation {
+        private final long[][] loans;
+        private final long[][] evidence;
+        private final int[] extent;
+        private final long[] reserved;
+        private final long[] watermark;
+        private final int[] pending;
+        private final long[] nextRates;
+        private final long[] nextCaps;
+        private int count;
+        private int worker = -1;
+
+        Reconciliation(int capacity, int n) {
+            loans = new long[capacity][n];
+            evidence = new long[capacity][n];
+            extent = new int[capacity];
+            reserved = new long[capacity];
+            watermark = new long[capacity];
+            pending = new int[capacity];
+            nextRates = new long[n];
+            nextCaps = new long[n];
+        }
+
+        long prepare(int b, long now) {
+            Shard local = shards[worker];
+            refill(local, b, now);
+            long due = ONE - local.credit[b];
+            if (due <= 0) {
+                return 0;
+            }
+            pending[count++] = b;
+            watermark[b] = local.last[b];
+            boolean sample = now - lastRebalance[b] >= REBALANCE_NANOS;
+            long target = due + Math.min(reclaimLimit, local.cap[b]);
+            long sum = 0;
+            for (int step = 1; step < shards.length && sum < target; step++) {
+                int i = (worker + step) % shards.length;
+                gate.visit(i);
+                Shard donor = shards[i];
+                refill(donor, b, now);
+                long move = Math.min(target - sum, donor.credit[b]);
+                loans[b][i] = move;
+                if (sample) {
+                    evidence[b][i] = weight(donor, b, now);
+                }
+                donor.credit[b] -= move;
+                donor.cap[b] -= move;
+                if (move != 0 && donor.last[b] - watermark[b] > 0) {
+                    watermark[b] = donor.last[b];
+                }
+                sum += move;
+                gate.releasePeer(i);
+                extent[b] = step;
+            }
+            reserved[b] = sum;
+            return sum >= due ? 0 : insufficient(b, now, local.credit[b] + sum);
+        }
+
+        void commit(int b, long now) {
+            Shard local = shards[worker];
+            if (local.credit[b] >= ONE) {
+                commitLocal(worker, b, now);
+                return;
+            }
+            long moved = reserved[b] - (ONE - local.credit[b]);
+            local.credit[b] = moved;
+            local.last[b] = watermark[b];
+            local.transferred = saturatingAdd(local.transferred, moved);
+            observe(local, b, now);
+            boolean due = now - lastRebalance[b] >= REBALANCE_NANOS;
+            if (due) {
+                // Samples only guide future ownership. Reuse evidence from
+                // the reservation prefix and read only the untouched suffix.
+                weights[worker] = weight(local, b, now);
+                for (int step = 1; step < shards.length; step++) {
+                    int i = (worker + step) % shards.length;
+                    if (step <= extent[b]) {
+                        weights[i] = evidence[b][i];
+                    } else {
+                        gate.visit(i);
+                        weights[i] = weight(shards[i], b, now);
+                        gate.releasePeer(i);
+                    }
+                }
+                rebalance(worker, b, now);
+            }
+            finish(b, false);
+        }
+
+        private long weight(Shard shard, int b, long now) {
+            return now - shard.sampleStart[b] < SAMPLE_NANOS ? shard.samples[b] : 0;
+        }
+
+        void abortRemaining() {
+            while (count > 0) {
+                int b = pending[--count];
+                if (extent[b] != 0) {
+                    finish(b, true);
+                }
+            }
+        }
+
+        private void finish(int b, boolean refund) {
+            for (int step = 1; step <= extent[b]; step++) {
+                int i = (worker + step) % shards.length;
+                long amount = loans[b][i];
+                if (amount != 0) {
+                    gate.visit(i);
+                    shards[i].cap[b] += amount;
+                    if (refund) {
+                        shards[i].credit[b] += amount;
+                    }
+                    gate.releasePeer(i);
+                }
+            }
+            extent[b] = 0;
+        }
+
+        // Apply every decrease before any increase. The intermediate rate
+        // and cap are componentwise minima. Shrinking peers can spend and
+        // refill immediately. Expanding peers start no earlier than the
+        // latest settled old rate, even if another caller advanced time.
+        void redistribute(int b, long now) {
+            long surplus = 0;
+            long cutoff = now;
+            long grow = 0;
+            for (int step = 0; step < shards.length; step++) {
+                int i = (worker + step) % shards.length;
+                if (i != worker) {
+                    gate.visit(i);
+                }
+                Shard peer = shards[i];
+                if (step > 0 && step <= extent[b]) {
+                    peer.cap[b] += loans[b][i];
+                }
+                refill(peer, b, now);
+                if (peer.last[b] - cutoff > 0) {
+                    cutoff = peer.last[b];
+                }
+                long rate = peer.rateWhole[b] * ONE + peer.rateFraction[b];
+                if (rate < nextRates[i] || peer.cap[b] < nextCaps[i]) {
+                    grow |= 1L << i;
+                }
+                long extra = Math.max(0, peer.credit[b] - nextCaps[i]);
+                surplus += extra;
+                peer.credit[b] -= extra;
+                peer.cap[b] = Math.min(peer.cap[b], nextCaps[i]);
+                peer.remainder[b] = 0;
+                setRate(peer, b, Math.min(rate, nextRates[i]));
+                if (i != worker) {
+                    gate.releasePeer(i);
+                }
+            }
+            extent[b] = 0;
+            for (int step = 0; step < shards.length && (grow != 0 || surplus != 0); step++) {
+                int i = (worker + step) % shards.length;
+                long bit = 1L << i;
+                if ((grow & bit) == 0 && surplus == 0) {
+                    continue;
+                }
+                if (i != worker) {
+                    gate.visit(i);
+                }
+                Shard peer = shards[i];
+                if ((grow & bit) != 0) {
+                    grow &= ~bit;
+                    if (cutoff - peer.last[b] > 0) {
+                        peer.last[b] = cutoff;
+                    }
+                    peer.cap[b] = nextCaps[i];
+                    peer.remainder[b] = 0;
+                    setRate(peer, b, nextRates[i]);
+                }
+                long moved = Math.min(surplus, peer.cap[b] - peer.credit[b]);
+                // A later donor must not backdate a surplus transfer, even
+                // to a worker whose ownership did not increase.
+                if (moved > 0 && cutoff - peer.last[b] > 0) {
+                    peer.last[b] = cutoff;
+                    peer.remainder[b] = 0;
+                }
+                peer.credit[b] += moved;
+                surplus -= moved;
+                shards[worker].transferred = saturatingAdd(shards[worker].transferred, moved);
+                if (i != worker) {
+                    gate.releasePeer(i);
+                }
+            }
+        }
     }
 
     // Called only by the single-driver replay clock, inside a prepare pass.

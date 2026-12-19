@@ -13,6 +13,7 @@ import java.util.Random;
 public final class LocalEscrowExperiment {
     private final int workers;
     private final int periodMs;
+    private static final int INCREMENTAL = 5016;
     private static final int GATED = 4016;
     private static final int COALESCED = 3016;
     private static final boolean HOLDOUT = Boolean.getBoolean("ratebraid.holdout");
@@ -86,7 +87,7 @@ public final class LocalEscrowExperiment {
                 b.id(), b.permitsPerSecond() / workers, b.burst() / workers)).toList();
         for (int i = 0; i < pools.length; i++) {
             pools[i] = new LocalPermitEscrow(mode < 0 ? 1 : workers, Math.max(mode % 1000, 0),
-                    mode >= 1000, mode == 2000, mode == COALESCED, mode == GATED,
+                    mode >= 1000, mode == 2000, mode == COALESCED, mode == GATED, mode == INCREMENTAL,
                     mode == -2 ? localDefs : BUDGETS, clock);
         }
         if (audit) {
@@ -110,8 +111,8 @@ public final class LocalEscrowExperiment {
             }
 
             public SynchronizationAudit audit() {
-                return audit ? new SynchronizationAudit(workers, BUDGETS.size(), mode == 2000, mode == GATED,
-                        pools[0]::balances, pools[0]::stats) : null;
+                return audit ? new SynchronizationAudit(workers, BUDGETS.size(), mode == 2000, mode == GATED || mode == INCREMENTAL,
+                        pools[0]::balances, pools[0]::stats, pools[0]::workerVisits) : null;
             }
         };
     }
@@ -121,6 +122,7 @@ public final class LocalEscrowExperiment {
                 .withMaxPolicies(BUDGETS.size()).withPolicies(List.of());
         var gate = switch (mode) {
             case 2000 -> builder.withConservationEscrow(workers).build();
+            case INCREMENTAL -> builder.withIncrementalEscrow(workers).build();
             case GATED -> builder.withGatedEscrow(workers).build();
             case COALESCED -> builder.withCoalescedEscrow(workers).build();
             default -> builder.withLocalEscrow(workers, 16, true).build();
@@ -151,8 +153,8 @@ public final class LocalEscrowExperiment {
             }
 
             public SynchronizationAudit audit() {
-                return new SynchronizationAudit(workers, BUDGETS.size(), mode == 2000, mode == GATED,
-                        gate::escrowBalances, gate::escrowStats);
+                return new SynchronizationAudit(workers, BUDGETS.size(), mode == 2000, mode == GATED || mode == INCREMENTAL,
+                        gate::escrowBalances, gate::escrowStats, gate::escrowWorkerVisits);
             }
         };
     }
@@ -224,6 +226,7 @@ public final class LocalEscrowExperiment {
         LocalPermitEscrowHarness.require(fast + slow == legitAdmitted + abuseAdmitted, "admission counters");
         LocalPermitEscrowHarness.require(fast + slow + denied == trace.size(), "offered counters");
         String label = mode == -1 ? "shared" : mode == -2 ? "fixed"
+                : mode == INCREMENTAL ? "incremental"
                 : mode == GATED ? "gated"
                 : mode == COALESCED ? "coalesced"
                 : mode == 2000 ? "conservation" : mode >= 1000 ? "adaptive-" + mode % 1000 : "escrow-" + mode;
@@ -249,7 +252,7 @@ public final class LocalEscrowExperiment {
             out.println("workers,period_ms," + columns + SynchronizationAudit.HEADER);
             int[] periods = HOLDOUT ? new int[]{25, 100, 500, 1000, 5000} : new int[]{50, 250, 2500, 10000};
             long[] seeds = HOLDOUT ? EXTRA_SEEDS : new long[]{104729, 130363, 155921, 180749, 205019};
-            int[] modes = HOLDOUT ? new int[]{1016, COALESCED, GATED} : new int[]{1016, 2000, COALESCED, GATED};
+            int[] modes = HOLDOUT ? new int[]{1016, COALESCED, GATED, INCREMENTAL} : new int[]{1016, 2000, COALESCED, GATED, INCREMENTAL};
             for (int n : new int[]{2, 4, 8}) {
                 for (int period : periods) {
                     var experiment = new LocalEscrowExperiment(n, period);
@@ -282,12 +285,13 @@ public final class LocalEscrowExperiment {
                     replay(out, shape, seed, trace, 2000, false, false);
                     replay(out, shape, seed, trace, COALESCED, false, false);
                     replay(out, shape, seed, trace, GATED, false, false);
-                    offered += trace.size() * (5 + RECLAIM.length);
+                    replay(out, shape, seed, trace, INCREMENTAL, false, false);
+                    offered += trace.size() * (6 + RECLAIM.length);
                 }
             }
             LocalPermitEscrowHarness.require(!out.checkError(), "escrow report write failed");
             System.out.printf("Local escrow replay: %,d events, %d trials, zero unsafe admissions%n", offered,
-                    Shape.values().length * seeds.length * (5 + RECLAIM.length));
+                    Shape.values().length * seeds.length * (6 + RECLAIM.length));
         }
     }
 }
