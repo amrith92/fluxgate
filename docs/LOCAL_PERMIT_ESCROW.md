@@ -1,5 +1,7 @@
 # Adaptive JVM-local permit escrow
 
+See [release benchmark visualizations and measured results](BENCHMARKS.md).
+
 ## Scope and opt-in integration
 
 Fixed-worker partitioning removes shared-budget serialization but strands idle

@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 775" role="img" aria-labelledby="title desc">
+  <title id="title">Ratebraid — how a request is admitted</title>
+  <desc id="desc">A checkout request matches three independent budgets: aggregate 500 per second, account 5 per second, source 25 per second. In this illustrative standalone example the aggregate and source checks pass but the account budget is exhausted. The atomic gate rejects the request without spending any permits. In a multi-JVM deployment an optional static regional plan or trusted lease bounds the local rate and burst. The aggregate uses an exact pinned scalar or optional worker-local escrow; generic keyed budgets use per-policy striped bounded state with exact hot-key residency and a conservative approximate debt sketch.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 1 7 4 0 7Z" fill="#111"/></marker>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V6" stroke="#111" stroke-width=".7"/></pattern>
+    <style>
+      text{font-family:Georgia,'Times New Roman',serif;fill:#111}
+      .heading{font-size:21px;font-weight:bold}
+      .label{font-size:18px;font-weight:bold}
+      .body{font-size:16px}
+      .small{font-size:14px}
+      .micro{font-size:13px}
+      .box{fill:#fff;stroke:#111;stroke-width:1.5}
+      .line{fill:none;stroke:#111;stroke-width:1.5}
+      .arrow{fill:none;stroke:#111;stroke-width:1.5;marker-end:url(#arrow)}
+      .dashed{fill:none;stroke:#111;stroke-width:1.3;stroke-dasharray:6 4;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1040" height="775" fill="#fff"/>
+  <text x="32" y="36" font-size="28" font-weight="bold">How Ratebraid admits a request</text>
+  <text x="32" y="60" class="body" font-style="italic">Example · one request to a checkout endpoint, one permit per applicable budget</text>
+  <path d="M32 75H1008" class="line"/>
+
+  <!-- The actual request path; the optional quota input is not a request-path RPC. -->
+  <rect x="32" y="93" width="276" height="104" class="box"/>
+  <text x="48" y="118" class="label">Request context</text>
+  <text x="48" y="142" class="body">Route: /checkout</text>
+  <text x="48" y="163" class="body">Account: A42</text>
+  <text x="48" y="184" class="body">Source: 203.0.113.7</text>
+  <path d="M308 145H346" class="arrow"/>
+  <rect x="351" y="93" width="273" height="104" class="box"/>
+  <text x="487.5" y="120" text-anchor="middle" class="label">Match policies</text>
+  <text x="487.5" y="146" text-anchor="middle" class="body">Select every matching budget</text>
+  <text x="487.5" y="170" text-anchor="middle" class="small">Independent keys, not a tuple</text>
+  <rect x="660" y="93" width="348" height="104" class="box" stroke-dasharray="6 4"/>
+  <text x="676" y="118" class="label">Local quota allocation</text>
+  <text x="676" y="141" class="body">Standalone: full configured budget</text>
+  <text x="676" y="163" class="body">Multi-JVM: fixed member share</text>
+  <text x="676" y="184" class="small">Optional trusted lease cannot exceed share</text>
+  <path d="M487.5 197V221" class="arrow"/>
+  <path d="M834 197V221" class="dashed"/>
+
+  <!-- One atomic transaction: gather, lock, preflight and decide. -->
+  <rect x="32" y="227" width="976" height="324" class="box" stroke-width="2"/>
+  <text x="50" y="255" class="heading">One local, atomic admission transaction</text>
+  <text x="990" y="254" text-anchor="end" class="small">JVM · no network call</text>
+  <text x="50" y="278" class="body">Acquire affected locks in fixed order; preflight each budget before spending any permit.</text>
+
+  <g>
+    <rect x="50" y="294" width="302" height="111" class="box"/>
+    <text x="65" y="320" class="label">Route aggregate</text>
+    <text x="65" y="344" class="body">500/s · burst 100</text>
+    <text x="65" y="366" class="small">Key: checkout-global</text>
+    <rect x="65" y="378" width="272" height="19" fill="#fff" stroke="#111" stroke-width=".9"/>
+    <path d="M74 386l5 5 8-10" fill="none" stroke="#111" stroke-width="1.7"/>
+    <text x="96" y="392" class="small">Permit available</text>
+    <rect x="369" y="294" width="302" height="111" class="box"/>
+    <text x="384" y="320" class="label">Per-account budget</text>
+    <text x="384" y="344" class="body">5/s · burst 10</text>
+    <text x="384" y="366" class="small">Key: A42</text>
+    <rect x="384" y="378" width="272" height="19" fill="url(#hatch)" stroke="#111" stroke-width=".9"/>
+    <rect x="391" y="379" width="169" height="17" fill="#fff"/>
+    <path d="M395 383l9 9m0-9l-9 9" fill="none" stroke="#111" stroke-width="1.7"/>
+    <text x="416" y="392" class="small" font-weight="bold">Exhausted · cannot admit</text>
+    <rect x="688" y="294" width="302" height="111" class="box"/>
+    <text x="703" y="320" class="label">Per-source budget</text>
+    <text x="703" y="344" class="body">25/s · burst 50</text>
+    <text x="703" y="366" class="small">Key: 203.0.113.7</text>
+    <rect x="703" y="378" width="272" height="19" fill="#fff" stroke="#111" stroke-width=".9"/>
+    <path d="M712 386l5 5 8-10" fill="none" stroke="#111" stroke-width="1.7"/>
+    <text x="734" y="392" class="small">Permit available</text>
+  </g>
+  <!-- All checks feed one decision. No sequential debiting. -->
+  <path d="M201 405V420H839V405 M520 405V430" class="line"/>
+  <path d="M520 420V434" class="arrow"/>
+  <path d="M520 435L622 472 520 509 418 472Z" class="box"/>
+  <text x="520" y="468" text-anchor="middle" class="label">All budgets</text>
+  <text x="520" y="487" text-anchor="middle" class="body">allow?</text>
+  <path d="M418 472H380" class="arrow"/>
+  <text x="399" y="460" text-anchor="middle" class="micro">YES</text>
+  <rect x="50" y="437" width="325" height="70" class="box"/>
+  <text x="65" y="462" class="label">ADMIT</text>
+  <text x="65" y="483" class="body">Commit one permit from every budget.</text>
+  <text x="65" y="500" class="small">Continue to downstream work.</text>
+  <path d="M622 472H660" class="arrow" stroke-width="2.3"/>
+  <text x="641" y="460" text-anchor="middle" class="micro" font-weight="bold">NO</text>
+  <rect x="665" y="437" width="325" height="70" class="box" stroke-width="2.4"/>
+  <rect x="665" y="437" width="8" height="70" fill="url(#hatch)" stroke="#111" stroke-width=".7"/>
+  <text x="683" y="462" class="label">DENY · this example</text>
+  <text x="683" y="483" class="body">Spend no permits from any budget.</text>
+  <text x="683" y="500" class="small">Return advisory retry delay.</text>
+  <text x="520" y="535" text-anchor="middle" class="body" font-style="italic">The exhausted account does not consume the available route or source permits.</text>
+
+  <!-- State paths are explained below the transaction, not drawn as extra mandatory checks. -->
+  <text x="32" y="587" class="heading">Where budget state lives</text>
+  <text x="1008" y="587" text-anchor="end" class="small">Bounded by configured policies and capacities</text>
+  <path d="M32 597H1008" class="line"/>
+  <rect x="32" y="611" width="342" height="116" class="box"/>
+  <text x="48" y="635" class="label">Canonical aggregate</text>
+  <rect x="48" y="648" width="310" height="30" class="box"/>
+  <text x="203" y="668" text-anchor="middle" class="body">Exact pinned scalar</text>
+  <path d="M48 690H358" stroke="#111" stroke-width="1" stroke-dasharray="5 3"/>
+  <text x="48" y="712" class="small">Optional: JVM-local worker permit escrow</text>
+
+  <rect x="390" y="611" width="618" height="116" class="box"/>
+  <text x="406" y="635" class="label">Generic keyed budget · one bounded ledger per policy</text>
+  <rect x="406" y="648" width="278" height="55" class="box"/>
+  <text x="545" y="670" text-anchor="middle" class="body" font-weight="bold">Exact hot-key cache</text>
+  <text x="545" y="691" text-anchor="middle" class="small">Resident identities</text>
+  <rect x="700" y="648" width="292" height="55" class="box"/>
+  <text x="846" y="670" text-anchor="middle" class="body" font-weight="bold">Striped approximate debt sketch</text>
+  <text x="846" y="691" text-anchor="middle" class="small">All committed keyed debt mirrored</text>
+  <path d="M684 675H699" class="line" stroke-width="1.6"/>
+  <text x="406" y="720" class="micro">Cold-key lookup uses conservative debt estimate; collisions may deny safely.</text>
+  <path d="M32 745H1008" class="line"/>
+  <text x="32" y="764" class="small"><tspan font-weight="bold">Fig. 1.</tspan> Illustrative policy values and outcomes; the diagram describes one embedded Ratebraid instance.</text>
+</svg>

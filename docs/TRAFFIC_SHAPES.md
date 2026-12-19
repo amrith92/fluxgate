@@ -1,5 +1,7 @@
 # Traffic shape and admission-envelope regression
 
+See [release benchmark visualizations and measured results](BENCHMARKS.md).
+
 This is a synthetic, in-process logical-clock replay, not a network load
 generator. It evaluates whether the primitive and compiled composition paths
 enforce configured quotas during bursty and adversarial workloads, not whether
@@ -12,10 +14,10 @@ a rate limiter can classify malicious intent.
 ./gradlew :core:trafficShapeExperiment
 ```
 
-The first command runs smaller versions of all 12 scenarios on both paths.
-The second runs 48 scenario/seed/path combinations (three independent trace
-seeds on the bound primitive path and the first seed on the compiled policy
-path). CI runs the smoke on Java 17 and 21; the Java 21 full replay uploads
+The first command runs smaller versions of all 12 scenarios on conventional and adaptive paths.
+The second runs 72 scenario/seed/path combinations (three independent trace
+seeds on the bound primitive path and the first seed on each of compiled,
+adaptive bound and adaptive compiled paths). CI runs the smoke on Java 17 and 21; the Java 21 full replay uploads
 `traffic-shape-evidence` with the CSV. The output is
 `core/build/reports/traffic-shapes/traffic-shapes.csv`.
 
