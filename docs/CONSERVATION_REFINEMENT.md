@@ -1,8 +1,9 @@
-# Conservation refinement (experimental)
+# Conservation ledger and budget compilation
 
-This branch implements the Java-side exploration of [the formal conservation
-model](FORMAL_VERIFICATION.md). It does not alter the existing default floating
-ledger or legacy escrow controller, and does not require a quota control plane.
+Use the fixed-point ledger and [compiler optimization](POLICY_REFERENCE.md#compiling-redundant-aggregate-budgets)
+independently of the experimental escrow controller. Existing defaults remain
+unchanged. The [formal model](FORMAL_VERIFICATION.md) covers the arithmetic and
+the [synchronization study](SYNCHRONIZATION.md) quantifies global work under migration.
 The regional entitlement is still static, or separately authenticated and fenced
 when the optional leased mode is used. Offered regional traffic cannot enlarge
 that entitlement.
@@ -31,14 +32,19 @@ Cartesian-product key is required per check.
 
 For a continuous grant, virtual time advances by the floor of
 `(elapsedNs * rateNanoPermitsPerSecond + remainder) / 10^9`; the remainder
-is retained. A keyed debt is anchored at the **ceiling** of virtual time after
-saturation, so previously discarded fractional credit cannot be spent again.
-This is the `ceilingAnchor` Lean lemma. For a keyed stripe that conservative
-rounding can defer the last permit of a simultaneous burst by one quantum.
-A pinned key has an independent clock, so on saturation the implementation
-now discards that clock's fractional residue and preserves the entire burst. Huge elapsed intervals are capped before
-multiplication can overflow; rebasing by a common amount and discarding cold
-cache entries is conservative. A new lease generation discards credit, cached
+is retained. At saturation, a keyed debt anchors at the exact pair of
+whole nano-permits and fractional residue. The sketch minimum, mirrored
+maximum and hot cache all compare or store the whole pair. A pinned clock
+can discard its residue when full. Both paths preserve the last permit of
+a burst and exclude pre-saturation credit. Empty-start lazy stripes accrue
+from the same epoch. Huge advances are capped before multiplication and
+rebasing preserves outstanding residues. A rebase still scans the stripe
+and clears its hot cache, so measure the resulting latency at high rates.
+
+For fractional static rates and leased keyed policies the extra primitive
+storage is four bytes per sketch cell and hot slot, plus array overhead.
+Integral static rates and pinned budgets need no such arrays. The sketch
+can still overestimate debt after collisions. A new lease generation discards credit, cached
 debt cannot bypass the generation's empty-start floor, and no previous lease's
 refill can be retroactively credited. When the new cap is smaller, shifting
 the origin by max(0, oldCap + 1 - newCap) ensures the new empty floor
@@ -47,8 +53,8 @@ admission long after the first new permit was earned. See `grantResetFloor`.
 
 Rates below one nano-permit/second round to zero. The fixed-point path may be
 more conservative than the old path, especially at fractional boundary times,
-on grant transitions, and with sketch collisions. Retry estimates can be
-conservative by a quantization quantum. The API's established static minimum
+on grant transitions, and with sketch collisions. The retry calculation rounds up
+to the first whole nanosecond that covers the stored deficit at the quantized rate. The API's established static minimum
 one-permit burst convention is retained; sub-permit **allocated** capacities
 deny. Empty start and finite arithmetic are tested, not a claim that the entire
 JVM implementation has been mechanically proved.
@@ -84,6 +90,9 @@ parent's traffic is the application's responsibility. This factory rejects
 leased allocation and local escrow (their lazy or generation-specific credit
 origins need a separate refinement). Ordinary composition and the existing
 `AdmissionLanes` constructor continue to charge all specified budgets.
+For YAML plans, `withBudgetElimination()` proves coverage and installs
+all physical budgets and virtual ID fences together. Check the exposed
+`eliminatedPolicyIds()` before enabling a plan on live traffic.
 
 Child-only admission preserves the mathematical envelope, not necessarily
 bitwise equality with a rounded physical parent on every possible trace.
@@ -168,7 +177,7 @@ still required 40% more than adaptive-16. At 50 ms it regressed versus both
 baselines. The relative frequency of these regimes matters. Summing them
 does not estimate production traffic. Keep the controller opt-in.
 
-The revised full replays passed the existing gates. The traffic replay
+At commit 60ba855 the revised full replays passed the existing gates. The traffic replay
 reported zero unsafe admissions in 35,337,600 events and the lane replay
 completed 144,820,800 events with no selected-lane or mandatory envelope
 violations. The 144-trial escrow replay passed as well. The 108 local tests

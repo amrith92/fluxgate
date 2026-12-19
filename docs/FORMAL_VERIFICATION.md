@@ -143,6 +143,7 @@ With Elan installed:
 cd formal/lean
 lake build --wfail
 lake env lean -DwarningAsError=true RatebraidFormal.lean
+lake env lean -DwarningAsError=true Synchronization.lean
 ```
 
 For TLA+, install Java 21 and download
@@ -200,18 +201,20 @@ CI must independently reproduce the results at the reviewed head.
    heavy-tailed traffic and abuse. Do not claim a goodput guarantee when
    legitimate and malicious traffic are indistinguishable.
 
-The stable admission path, public controls, Maven artifacts and release
-process are not changed by this formal-specification track.
+## Java refinement and migration
 
-## Java refinement follow-up
+The [opt-in ledger and compiler](CONSERVATION_REFINEMENT.md) use exact
+residue pairs. The main Lean module now audits 43 theorems.
+`timestampOrder` connects lexicographic comparison to integer ordering.
+`retryMinimal` proves the first sufficient delay for a positive deficit.
+`compiledFloors` extends floor dominance to arbitrary finite lists and
+`compiledEnvelope` relates their interval envelope to the omitted parent.
+Matcher equality, exhaustiveness and canonical key binding remain compiler
+obligations covered by Java tests. `ceilingAnchor` describes the earlier
+conservative implementation. `grantResetFloor` bounds the new origin for
+a shrinking grant and `fullOwnerExchange` proves credit conservation.
 
-See [Conservation refinement (experimental)](CONSERVATION_REFINEMENT.md) for
-the opt-in integer ledger, statically closed parent elision,
-count-triggered local escrow, and same-workload benchmark results.
-The three follow-up lemmas bring the audited Lean count to 39.
-`ceilingAnchor` bounds keyed rounding. `grantResetFloor` gives the virtual
-origin shift for a shrinking grant under a bounded-debt premise.
-`fullOwnerExchange` shows that exchanging caps and rates with a full donor
-preserves total credit and respects the new caps. The TLA+ escrow model
-already permits these conserved rebalances. The same positive models and
-three negative configurations were rerun successfully.
+The [synchronization proof and measurements](SYNCHRONIZATION.md) add
+22 audited theorems for changing demand. The TLA+ model still checks
+conservation and composition, including three deliberate mutations.
+The Lean work bounds apply to the specified trace model.

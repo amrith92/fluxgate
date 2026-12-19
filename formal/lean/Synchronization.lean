@@ -346,6 +346,21 @@ theorem worstCaseLocks (workers : Nat) (es : List Event) :
     simp only [total, List.map_cons, List.sum_cons, List.length_cons, Nat.add_mul, Nat.one_mul] at ih ⊢
     omega
 
+/-- The all-slow case attains the worst case even with no ownership changes.
+    Java exercises this with a sub-permit cap per worker and a stationary stream. -/
+theorem tightLocks (workers : Nat) (es : List Event)
+    (slow : ∀ e ∈ es, e.outcome = .slow) :
+    total (Event.locks workers) es = es.length * (1 + workers) := by
+  induction es with
+  | nil => simp [total]
+  | cons e es ih =>
+    have hh := slow e (by simp)
+    have ht := ih (fun x hx => slow x (by simp [hx]))
+    simp only [total, List.map_cons, List.sum_cons, List.length_cons, Nat.add_mul, Nat.one_mul] at ht ⊢
+    rw [ht]
+    simp [Event.locks, hh, Nat.add_comm]
+
+#print axioms tightLocks
 #print axioms memberLe
 #print axioms deficitWitness
 #print axioms nextCredit

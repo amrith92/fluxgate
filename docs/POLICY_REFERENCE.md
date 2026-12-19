@@ -99,3 +99,56 @@ reserve. Idle capacity is not automatically lent between partition classes.
 
 Use `Ratebraid.evaluatePolicies(context)` for diagnostics only: it neither admits
 nor reserves tokens. For enforcement call `check` or `checkNanos` exactly once.
+
+## Compiling redundant aggregate budgets
+
+Use `withConservationLedger()` to enable fixed-point accounting by itself.
+Use `withBudgetElimination()` on the API builder to enable both fixed-point
+accounting and compile-time elimination. Both are opt-in. For example, the
+following four logical budgets require only three physical debits across
+the plan. A matching request spends one class and its account budget.
+
+```yaml
+policies:
+  - {id: overall, keyBy: [policy], limitPerSecond: 80, burst: 16}
+  - id: traffic
+    limitPerSecond: 80
+    burst: 16
+    partition:
+      attribute: trustedClass
+      shares: {verified: 0.75, anonymous: 0.25}
+      fallback: anonymous
+  - {id: account, keyBy: ['attribute:account'], limitPerSecond: 5, burst: 2}
+```
+
+```java
+var gate = Ratebraid.builder()
+        .withConfig(Path.of("limits.yaml"))
+        .withBudgetElimination()
+        .build();
+var omitted = gate.eliminatedPolicyIds(); // Set.of("overall")
+```
+
+The compiler requires identical typed, ordered match trees in one YAML
+document and explicit policy-only keys (also the default for a partition).
+The witness is one tighter aggregate or a complete class partition including
+its fallback. Both summed rates and summed whole bursts must fit. A common
+static share followed by conservative rounding preserves both inequalities.
+The compiler retains independent keys, different predicates, custom matchers,
+incomplete partitions, and disabled or unproven budgets. Escrow and leased
+plans retain all physical budgets. A witness is always physical.
+
+The core equivalent is `set.optimizedAdmissionPlan(limiter, hasher)` on a
+fresh limiter built with `withPolicies(List.of()).withConservationLedger()`.
+Install once, then reuse exclusive sessions. Each virtual ID still counts
+against the configuration limit. Calling a virtual budget independently
+fails, as does using a different key on its witness. Logical matching and
+diagnostic bindings still include omitted IDs. Do not replay those bindings
+against the optimized limiter. Use the compiled session for enforcement.
+
+For rollout, shadow the same contexts and timestamps in independent limiters
+with and without elimination. Compare class admissions, retries, physical
+ledger count, and tail latency. Keep the same ownership and start conditions.
+Rebuilding a limiter can restore burst credit. Drain or fence the previous
+owner and use empty start when replacing it. Remove only the elimination
+option and retain `withConservationLedger()` to restore the full physical plan.
