@@ -41,9 +41,10 @@ class FluxGateLimiterVerifyTest {
         // isHot may be true depending on admission; ensure method is callable and returns a boolean
         assertThat(limiter.isHot(hotKey)).isInstanceOf(Boolean.class);
 
-        // cold key remains unseen
+        // An unseen key is never exact/hot. A salted count-min estimate may
+        // collide, so it need not be exactly zero for every random salt.
         assertThat(limiter.isHot(coldKey)).isFalse();
-        assertThat(limiter.sketchEstimate(coldKey)).isEqualTo(0L);
+        assertThat(limiter.sketchEstimate(coldKey)).isBetween(0L, est);
     }
 }
 
