@@ -22,18 +22,22 @@ public record PolicyContext(String ip,
             throw new IllegalArgumentException("request context exceeds supported bounds");
         }
         ip = PatriciaTrie.canonical(ip);
-        route = route == null ? null : "/" + RouteTrie.normalize(route);
+        if (route != null && (!route.startsWith("/") || route.length() > 1 && route.endsWith("/"))) {
+            route = "/" + RouteTrie.normalize(route);
+        }
         attributes = attributes == null ? Map.of() : Map.copyOf(attributes);
-        Map<String, String> normalizedHeaders = new HashMap<>();
-        if (headers != null) {
+        if (headers == null || headers.isEmpty()) {
+            headers = Map.of();
+        } else {
+            Map<String, String> normalizedHeaders = new HashMap<>();
             headers.forEach((name, value) -> {
                 String previous = normalizedHeaders.putIfAbsent(name.toLowerCase(Locale.ROOT), value);
                 if (previous != null && !previous.equals(value)) {
                     throw new IllegalArgumentException("duplicate conflicting header");
                 }
             });
+            headers = Map.copyOf(normalizedHeaders);
         }
-        headers = Map.copyOf(normalizedHeaders);
         routeGroups = routeGroups == null ? List.of() : List.copyOf(routeGroups);
     }
 

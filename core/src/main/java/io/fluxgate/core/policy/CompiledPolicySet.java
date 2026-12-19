@@ -1,5 +1,7 @@
 package io.fluxgate.core.policy;
 
+import io.fluxgate.core.FluxGateLimiter;
+
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -71,6 +73,152 @@ public record CompiledPolicySet(List<LimitPolicy> policies) {
             }
         }
         return bindings;
+    }
+
+    /** Compile per-policy handles and invariant HMAC bytes once, without changing matching semantics. */
+    public AdmissionPlan admissionPlan(FluxGateLimiter limiter, KeyHasher hasher) {
+        return new AdmissionPlan(limiter, hasher, policies);
+    }
+
+    public static final class AdmissionPlan {
+        private final FluxGateLimiter limiter;
+        private final KeyHasher hasher;
+        private final Entry[] entries;
+
+        private AdmissionPlan(FluxGateLimiter limiter, KeyHasher hasher, List<LimitPolicy> policies) {
+            this.limiter = limiter;
+            this.hasher = hasher;
+            this.entries = new Entry[policies.size()];
+            for (int i = 0; i < entries.length; i++) {
+                entries[i] = new Entry(policies.get(i), hasher);
+            }
+        }
+
+        public AdmissionSession newSession() {
+            return new AdmissionSession(this);
+        }
+    }
+
+    private static final class Entry {
+        private final LimitPolicy policy;
+        private final ScopeHash[] scopes;
+        private final long aggregate;
+        private final byte[] policyPair;
+        private volatile FluxGateLimiter.Budget budget;
+
+        Entry(LimitPolicy policy, KeyHasher hasher) {
+            this.policy = policy;
+            this.aggregate = KeyBuilder.of().policy(policy.id()).buildHash(hasher.newSession());
+            this.policyPair = ScopeHash.pair("policy:", policy.id());
+            if (policy.matcher() instanceof ScopedPolicyMatcher matcher) {
+                scopes = new ScopeHash[matcher.dimensions().size()];
+                for (int i = 0; i < scopes.length; i++) {
+                    scopes[i] = new ScopeHash(policy.id(), matcher.dimensions().get(i), hasher);
+                }
+            } else {
+                scopes = null;
+            }
+        }
+
+        long legacyKey(KeyContext key, ScopeHash.Session hasher) {
+            if (key.dimensions().isEmpty()) {
+                return aggregate;
+            }
+            if (key.dimensions().size() != 1) {
+                return PolicyKeyBuilder.hashContext(policy.id(), key, hasher.mac());
+            }
+            var dimensionEntry = key.dimensions().entrySet().iterator().next();
+            KeyDimension dimension = dimensionEntry.getKey();
+            String value = dimensionEntry.getValue();
+            if (dimension.type() == KeyDimensionType.POLICY) {
+                if (!policy.id().equals(value)) {
+                    throw new IllegalArgumentException("policy dimension cannot override policy ID");
+                }
+                return aggregate;
+            }
+            if (dimension.type() == KeyDimensionType.IP) {
+                value = PatriciaTrie.canonical(value);
+            } else if (dimension.type() == KeyDimensionType.ROUTE) {
+                value = value.startsWith("/") && !value.endsWith("/") || value.equals("/")
+                        ? value : "/" + RouteTrie.normalize(value);
+            } else if (dimension.type() == KeyDimensionType.MISSING) {
+                value = "";
+            }
+            return value == null ? aggregate : hasher.hashDynamic(policyPair, ScopeHash.fieldName(dimension), value);
+        }
+
+        FluxGateLimiter.Budget budget(FluxGateLimiter limiter) {
+            FluxGateLimiter.Budget current = budget;
+            if (current == null) {
+                synchronized (this) {
+                    current = budget;
+                    if (current == null) {
+                        current = limiter.bind(policy);
+                        budget = current;
+                    }
+                }
+            }
+            return current;
+        }
+    }
+
+    /** Exclusive caller-owned scratch. No request contexts or raw identities are retained. */
+    public static final class AdmissionSession {
+        private final AdmissionPlan plan;
+        private final ScopeHash.Session hasher;
+        private final FluxGateLimiter.AdmissionBatch batch;
+        private boolean busy;
+
+        private AdmissionSession(AdmissionPlan plan) {
+            this.plan = plan;
+            this.hasher = new ScopeHash.Session(plan.hasher);
+            this.batch = plan.limiter.newBatch();
+        }
+
+        public long checkNanos(PolicyContext context, long nowNanos) {
+            if (busy) {
+                throw new IllegalStateException("admission session is not reentrant");
+            }
+            busy = true;
+            try {
+                for (Entry entry : plan.entries) {
+                    if (entry.scopes != null) {
+                        if (!entry.policy.matcher().matches(context)) {
+                            continue;
+                        }
+                        var budget = entry.budget(plan.limiter);
+                        for (ScopeHash scope : entry.scopes) {
+                            if (scope.dimension().type() == KeyDimensionType.ROUTE_GROUP
+                                    && !context.routeGroups().isEmpty()) {
+                                for (int i = 0; i < context.routeGroups().size(); i++) {
+                                    batch.add(budget, scope.key(context.routeGroups().get(i), hasher));
+                                }
+                            } else {
+                                batch.add(budget, scope.key(context, hasher));
+                            }
+                        }
+                    } else {
+                        // Legacy/custom matchers may return arbitrary key-context tuples.
+                        var result = entry.policy.matcher().evaluate(context);
+                        if (!result.matched()) {
+                            continue;
+                        }
+                        var budget = entry.budget(plan.limiter);
+                        for (int i = 0; i < result.keyContexts().size(); i++) {
+                            KeyContext key = result.keyContexts().get(i);
+                            batch.add(budget, entry.legacyKey(key, hasher));
+                        }
+                    }
+                }
+                return batch.checkNanos(nowNanos);
+            } catch (RuntimeException | Error e) {
+                hasher.reset();
+                throw e;
+            } finally {
+                batch.clear();
+                busy = false;
+            }
+        }
     }
 
     public record PolicyBinding(LimitPolicy policy, List<Long> keys) {

@@ -120,11 +120,14 @@ public final class PolicyCompiler {
             }
             // Positive rates with effective burst below one must remain disabled.
             double allocatedRate = burst < 1d ? 0d : rate;
-            PolicyMatcher classMatcher = context -> {
+            java.util.function.Predicate<PolicyContext> selectedClass = context -> {
                 String observed = context.attribute(attribute);
                 String selected = observed != null && shares.containsKey(observed) ? observed : fallback;
-                return name.equals(selected) ? base.matcher().evaluate(context) : PolicyMatchResult.notMatched();
+                return name.equals(selected);
             };
+            ScopedPolicyMatcher scoped = (ScopedPolicyMatcher) base.matcher();
+            PolicyMatcher classMatcher = new ScopedPolicyMatcher(
+                    context -> selectedClass.test(context) && scoped.matches(context), scoped.dimensions());
             result.add(new LimitPolicy(base.id() + "/class/" + name, allocatedRate,
                     burst, base.windowSeconds(), classMatcher));
         }
@@ -164,7 +167,7 @@ public final class PolicyCompiler {
             for (Object element : iterable) {
                 children.add(parsePredicate(element));
             }
-            return context -> children.stream().allMatch(child -> child.test(context));
+            return allPredicates(children);
         }
         if (!(node instanceof Map<?, ?> map)) {
             throw new IllegalArgumentException("unsupported predicate");
@@ -185,7 +188,7 @@ public final class PolicyCompiler {
                     } else {
                         any.add(parsePredicate(value));
                     }
-                    children.add(context -> any.stream().anyMatch(child -> child.test(context)));
+                    children.add(anyPredicate(any));
                 }
                 default -> {
                     PolicyMatcher leaf = parseMatcher(Map.of(key, value));
@@ -193,7 +196,33 @@ public final class PolicyCompiler {
                 }
             }
         }
-        return context -> children.stream().allMatch(child -> child.test(context));
+        return allPredicates(children);
+    }
+
+    private static java.util.function.Predicate<PolicyContext> allPredicates(
+            List<java.util.function.Predicate<PolicyContext>> children) {
+        List<java.util.function.Predicate<PolicyContext>> compiled = List.copyOf(children);
+        return context -> {
+            for (int i = 0; i < compiled.size(); i++) {
+                if (!compiled.get(i).test(context)) {
+                    return false;
+                }
+            }
+            return true;
+        };
+    }
+
+    private static java.util.function.Predicate<PolicyContext> anyPredicate(
+            List<java.util.function.Predicate<PolicyContext>> children) {
+        List<java.util.function.Predicate<PolicyContext>> compiled = List.copyOf(children);
+        return context -> {
+            for (int i = 0; i < compiled.size(); i++) {
+                if (compiled.get(i).test(context)) {
+                    return true;
+                }
+            }
+            return false;
+        };
     }
 
     /**
@@ -229,40 +258,7 @@ public final class PolicyCompiler {
             }
             dimensions.add(dimension);
         }
-        return context -> {
-            if (!matcher.test(context)) {
-                return PolicyMatchResult.notMatched();
-            }
-            List<KeyContext> keys = new ArrayList<>();
-            for (KeyDimension dimension : dimensions) {
-                if (dimension.type() == KeyDimensionType.POLICY) {
-                    keys.add(KeyContext.empty());
-                    continue;
-                }
-                if (dimension.type() == KeyDimensionType.ROUTE_GROUP) {
-                    for (String group : new LinkedHashSet<>(context.routeGroups())) {
-                        keys.add(KeyContext.of(dimension, group));
-                    }
-                    if (!context.routeGroups().isEmpty()) {
-                        continue;
-                    }
-                }
-                String value = switch (dimension.type()) {
-                    case IP -> context.ip();
-                    case ROUTE -> context.route();
-                    case GEO -> context.geo();
-                    case ATTRIBUTE -> context.attribute(dimension.name());
-                    case HEADER -> context.header(dimension.name());
-                    default -> null;
-                };
-                // A distinct key namespace for missing values avoids conflating a
-                // missing account with either a present account or the global cap.
-                keys.add(value == null || value.isEmpty()
-                        ? KeyContext.of(KeyDimension.missing(dimension), "missing")
-                        : KeyContext.of(dimension, value));
-            }
-            return PolicyMatchResult.matched(keys);
-        };
+        return new ScopedPolicyMatcher(matcher, dimensions);
     }
 
     static PolicyMatcher parseMatcher(Object node) {
@@ -308,12 +304,25 @@ public final class PolicyCompiler {
         if (matchers.size() == 1) {
             return matchers.get(0);
         }
-        return context -> {
-            List<PolicyMatchResult> results = new ArrayList<>(matchers.size());
-            for (PolicyMatcher matcher : matchers) {
-                results.add(matcher.evaluate(context));
+        return new PolicyMatcher() {
+            @Override
+            public boolean matches(PolicyContext context) {
+                for (int i = 0; i < matchers.size(); i++) {
+                    if (!matchers.get(i).matches(context)) {
+                        return false;
+                    }
+                }
+                return true;
             }
-            return PolicyMatchResult.aggregateAll(results);
+
+            @Override
+            public PolicyMatchResult evaluate(PolicyContext context) {
+                List<PolicyMatchResult> results = new ArrayList<>(matchers.size());
+                for (PolicyMatcher matcher : matchers) {
+                    results.add(matcher.evaluate(context));
+                }
+                return PolicyMatchResult.aggregateAll(results);
+            }
         };
     }
 
@@ -364,12 +373,19 @@ public final class PolicyCompiler {
             trie.insert(node.toString());
         }
         trie.freeze();
-        return context -> {
-            String ip = context.ip();
-            if (ip == null || !trie.matches(ip)) {
-                return PolicyMatchResult.notMatched();
+        return new PolicyMatcher() {
+            @Override
+            public boolean matches(PolicyContext context) {
+                String value = context.ip();
+                return value != null && trie.matches(value);
             }
-            return PolicyMatchResult.matched(KeyContext.of(KeyDimension.ip(), ip));
+
+            @Override
+            public PolicyMatchResult evaluate(PolicyContext context) {
+                return matches(context)
+                        ? PolicyMatchResult.matched(KeyContext.of(KeyDimension.ip(), context.ip()))
+                        : PolicyMatchResult.notMatched();
+            }
         };
     }
 
@@ -382,12 +398,19 @@ public final class PolicyCompiler {
         } else {
             trie.insert(node.toString());
         }
-        return context -> {
-            String route = context.route();
-            if (route == null || !trie.matches(route)) {
-                return PolicyMatchResult.notMatched();
+        return new PolicyMatcher() {
+            @Override
+            public boolean matches(PolicyContext context) {
+                String value = context.route();
+                return value != null && trie.matches(value);
             }
-            return PolicyMatchResult.matched(KeyContext.of(KeyDimension.route(), route));
+
+            @Override
+            public PolicyMatchResult evaluate(PolicyContext context) {
+                return matches(context)
+                        ? PolicyMatchResult.matched(KeyContext.of(KeyDimension.route(), context.route()))
+                        : PolicyMatchResult.notMatched();
+            }
         };
     }
 
@@ -427,56 +450,7 @@ public final class PolicyCompiler {
     }
 
     static PolicyMatcher attributeMatcher(String name, Object config) {
-        if (config == null) {
-            throw new IllegalArgumentException("matcher configuration is required");
-        }
-        if (config instanceof Map<?, ?> map) {
-            if (!Set.of("equals", "anyOf", "noneOf").containsAll(map.keySet())) {
-                throw new IllegalArgumentException("unknown matcher predicate");
-            }
-            Object equals = map.get("equals");
-            Object anyOf = map.get("anyOf");
-            Object noneOf = map.get("noneOf");
-            List<String> equalsValues = equals != null ? List.of(equals.toString()) : List.of();
-            List<String> anyValues = collectStrings(anyOf);
-            List<String> noneValues = collectStrings(noneOf);
-            if (equalsValues.isEmpty() && anyValues.isEmpty() && noneValues.isEmpty()) {
-                throw new IllegalArgumentException("attribute matcher requires equals/anyOf/noneOf");
-            }
-            return context -> {
-                String attribute = context.attribute(name);
-                if (attribute == null) {
-                    return PolicyMatchResult.notMatched();
-                }
-                if (!equalsValues.isEmpty() && !equalsValues.contains(attribute)) {
-                    return PolicyMatchResult.notMatched();
-                }
-                if (!anyValues.isEmpty() && !anyValues.contains(attribute)) {
-                    return PolicyMatchResult.notMatched();
-                }
-                if (!noneValues.isEmpty() && noneValues.contains(attribute)) {
-                    return PolicyMatchResult.notMatched();
-                }
-                return PolicyMatchResult.matched(KeyContext.of(KeyDimension.attribute(name), attribute));
-            };
-        }
-        if (config instanceof Iterable<?> iterable) {
-            List<String> values = collectStrings(iterable);
-            return context -> {
-                String attribute = context.attribute(name);
-                if (attribute == null || !values.contains(attribute)) {
-                    return PolicyMatchResult.notMatched();
-                }
-                return PolicyMatchResult.matched(KeyContext.of(KeyDimension.attribute(name), attribute));
-            };
-        }
-        return context -> {
-            String attribute = context.attribute(name);
-            if (attribute == null || !attribute.equals(config.toString())) {
-                return PolicyMatchResult.notMatched();
-            }
-            return PolicyMatchResult.matched(KeyContext.of(KeyDimension.attribute(name), attribute));
-        };
+        return valueMatcher(KeyDimension.attribute(name), context -> context.attribute(name), config);
     }
 
     static PolicyMatcher headersMatcher(Object node) {
@@ -515,108 +489,55 @@ public final class PolicyCompiler {
     }
 
     static PolicyMatcher headerMatcher(String name, Object config) {
+        KeyDimension dimension = KeyDimension.header(name);
+        return valueMatcher(dimension, context -> context.header(dimension.name()), config);
+    }
+
+    static PolicyMatcher geoMatcher(Object node) {
+        return valueMatcher(KeyDimension.geo(), PolicyContext::geo, node);
+    }
+
+    private static PolicyMatcher valueMatcher(KeyDimension dimension,
+                                              java.util.function.Function<PolicyContext, String> extract,
+                                              Object config) {
         if (config == null) {
             throw new IllegalArgumentException("matcher configuration is required");
         }
+        java.util.function.Predicate<String> accepts;
         if (config instanceof Map<?, ?> map) {
             if (!Set.of("equals", "anyOf", "noneOf").containsAll(map.keySet())) {
                 throw new IllegalArgumentException("unknown matcher predicate");
             }
             Object equals = map.get("equals");
-            Object anyOf = map.get("anyOf");
-            Object noneOf = map.get("noneOf");
             List<String> equalsValues = equals != null ? List.of(equals.toString()) : List.of();
-            List<String> anyValues = collectStrings(anyOf);
-            List<String> noneValues = collectStrings(noneOf);
+            List<String> anyValues = collectStrings(map.get("anyOf"));
+            List<String> noneValues = collectStrings(map.get("noneOf"));
             if (equalsValues.isEmpty() && anyValues.isEmpty() && noneValues.isEmpty()) {
-                throw new IllegalArgumentException("header matcher requires equals/anyOf/noneOf");
+                throw new IllegalArgumentException("matcher requires equals/anyOf/noneOf");
             }
-            return context -> {
-                String header = context.header(name);
-                if (header == null) {
-                    return PolicyMatchResult.notMatched();
-                }
-                if (!equalsValues.isEmpty() && !equalsValues.contains(header)) {
-                    return PolicyMatchResult.notMatched();
-                }
-                if (!anyValues.isEmpty() && !anyValues.contains(header)) {
-                    return PolicyMatchResult.notMatched();
-                }
-                if (!noneValues.isEmpty() && noneValues.contains(header)) {
-                    return PolicyMatchResult.notMatched();
-                }
-                return PolicyMatchResult.matched(KeyContext.of(KeyDimension.header(name), header));
-            };
-        }
-        if (config instanceof Iterable<?> iterable) {
+            accepts = value -> value != null
+                    && (equalsValues.isEmpty() || equalsValues.contains(value))
+                    && (anyValues.isEmpty() || anyValues.contains(value))
+                    && (noneValues.isEmpty() || !noneValues.contains(value));
+        } else if (config instanceof Iterable<?> iterable) {
             List<String> values = collectStrings(iterable);
-            return context -> {
-                String header = context.header(name);
-                if (header == null || !values.contains(header)) {
-                    return PolicyMatchResult.notMatched();
-                }
-                return PolicyMatchResult.matched(KeyContext.of(KeyDimension.header(name), header));
-            };
+            accepts = value -> value != null && values.contains(value);
+        } else {
+            String expected = config.toString();
+            accepts = expected::equals;
         }
-        return context -> {
-            String header = context.header(name);
-            if (header == null || !header.equals(config.toString())) {
-                return PolicyMatchResult.notMatched();
+        return new PolicyMatcher() {
+            @Override
+            public boolean matches(PolicyContext context) {
+                return accepts.test(extract.apply(context));
             }
-            return PolicyMatchResult.matched(KeyContext.of(KeyDimension.header(name), header));
-        };
-    }
 
-    static PolicyMatcher geoMatcher(Object node) {
-        if (node == null) {
-            throw new IllegalArgumentException("matcher configuration is required");
-        }
-        if (node instanceof Map<?, ?> map) {
-            if (!Set.of("equals", "anyOf", "noneOf").containsAll(map.keySet())) {
-                throw new IllegalArgumentException("unknown matcher predicate");
+            @Override
+            public PolicyMatchResult evaluate(PolicyContext context) {
+                String value = extract.apply(context);
+                return accepts.test(value) ? PolicyMatchResult.matched(KeyContext.of(dimension, value))
+                        : PolicyMatchResult.notMatched();
             }
-            Object equals = map.get("equals");
-            Object anyOf = map.get("anyOf");
-            Object noneOf = map.get("noneOf");
-            List<String> equalsValues = equals != null ? List.of(equals.toString()) : List.of();
-            List<String> anyValues = collectStrings(anyOf);
-            List<String> noneValues = collectStrings(noneOf);
-            if (equalsValues.isEmpty() && anyValues.isEmpty() && noneValues.isEmpty()) {
-                throw new IllegalArgumentException("geo matcher requires equals/anyOf/noneOf");
-            }
-            return context -> {
-                String geo = context.geo();
-                if (geo == null) {
-                    return PolicyMatchResult.notMatched();
-                }
-                if (!equalsValues.isEmpty() && !equalsValues.contains(geo)) {
-                    return PolicyMatchResult.notMatched();
-                }
-                if (!anyValues.isEmpty() && !anyValues.contains(geo)) {
-                    return PolicyMatchResult.notMatched();
-                }
-                if (!noneValues.isEmpty() && noneValues.contains(geo)) {
-                    return PolicyMatchResult.notMatched();
-                }
-                return PolicyMatchResult.matched(KeyContext.of(KeyDimension.geo(), geo));
-            };
-        }
-        if (node instanceof Iterable<?> iterable) {
-            List<String> values = collectStrings(iterable);
-            return context -> {
-                String geo = context.geo();
-                if (geo == null || !values.contains(geo)) {
-                    return PolicyMatchResult.notMatched();
-                }
-                return PolicyMatchResult.matched(KeyContext.of(KeyDimension.geo(), geo));
-            };
-        }
-        return context -> {
-            String geo = context.geo();
-            if (geo == null || !geo.equals(node.toString())) {
-                return PolicyMatchResult.notMatched();
-            }
-            return PolicyMatchResult.matched(KeyContext.of(KeyDimension.geo(), geo));
         };
     }
 

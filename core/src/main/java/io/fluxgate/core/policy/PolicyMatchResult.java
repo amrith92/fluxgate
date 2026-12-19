@@ -12,10 +12,12 @@ import java.util.List;
 public record PolicyMatchResult(boolean matched, List<KeyContext> keyContexts) {
 
     private static final int MAX_CONTEXTS = 256;
+    private static final PolicyMatchResult POLICY_ONLY = new PolicyMatchResult(true, List.of(KeyContext.empty()));
     private static final PolicyMatchResult NOT_MATCHED = new PolicyMatchResult(false, List.of());
 
     public PolicyMatchResult {
-        keyContexts = keyContexts == null ? List.of() : List.copyOf(new LinkedHashSet<>(keyContexts));
+        keyContexts = keyContexts == null ? List.of() : keyContexts.size() <= 1
+                ? List.copyOf(keyContexts) : List.copyOf(new LinkedHashSet<>(keyContexts));
         if (keyContexts.size() > MAX_CONTEXTS) {
             throw new IllegalArgumentException("too many policy key contexts");
         }
@@ -24,7 +26,14 @@ public record PolicyMatchResult(boolean matched, List<KeyContext> keyContexts) {
         }
     }
 
+    public static PolicyMatchResult policyOnly() {
+        return POLICY_ONLY;
+    }
+
     public static PolicyMatchResult matched(KeyContext context) {
+        if (context.dimensions().isEmpty()) {
+            return POLICY_ONLY;
+        }
         return new PolicyMatchResult(true, List.of(context));
     }
 
@@ -32,7 +41,7 @@ public record PolicyMatchResult(boolean matched, List<KeyContext> keyContexts) {
         if (contexts == null || contexts.isEmpty()) {
             return new PolicyMatchResult(true, List.of(KeyContext.empty()));
         }
-        return new PolicyMatchResult(true, List.copyOf(contexts));
+        return new PolicyMatchResult(true, contexts);
     }
 
     public static PolicyMatchResult aggregateAll(List<PolicyMatchResult> results) {
@@ -74,7 +83,7 @@ public record PolicyMatchResult(boolean matched, List<KeyContext> keyContexts) {
         if (contexts.isEmpty()) {
             return new PolicyMatchResult(true, List.of(KeyContext.empty()));
         }
-        return new PolicyMatchResult(true, List.copyOf(contexts));
+        return new PolicyMatchResult(true, contexts);
     }
 
     private static List<KeyContext> combine(List<KeyContext> left, List<KeyContext> right) {

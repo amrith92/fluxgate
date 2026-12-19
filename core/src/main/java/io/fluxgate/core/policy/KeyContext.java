@@ -1,11 +1,9 @@
 package io.fluxgate.core.policy;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -16,19 +14,13 @@ import java.util.Optional;
 public record KeyContext(Map<KeyDimension, String> dimensions) {
 
     public KeyContext {
-        Map<KeyDimension, String> sanitized = new LinkedHashMap<>();
-        if (dimensions != null) {
-            dimensions.forEach((dimension, value) -> {
-                Objects.requireNonNull(dimension, "dimension");
-                Objects.requireNonNull(value, "value");
-                sanitized.put(dimension, value);
-            });
-        }
-        dimensions = Collections.unmodifiableMap(sanitized);
+        dimensions = dimensions == null ? Map.of() : Map.copyOf(dimensions);
     }
 
+    private static final KeyContext EMPTY = new KeyContext(Map.of());
+
     public static KeyContext empty() {
-        return new KeyContext(Map.of());
+        return EMPTY;
     }
 
     public static KeyContext of(KeyDimension dimension, String value) {

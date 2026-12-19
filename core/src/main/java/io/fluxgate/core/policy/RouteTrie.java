@@ -21,34 +21,44 @@ final class RouteTrie {
         if (route == null) {
             return false;
         }
-        String[] path = segments(route);
-        if (path.length > MAX_SEGMENTS) {
-            throw new IllegalArgumentException("route has too many segments");
+        int start = route.startsWith("/") ? 1 : 0;
+        int end = route.endsWith("/") ? route.length() - 1 : route.length();
+        if (start >= end) {
+            start = end + 1;
         }
-        for (String[] pattern : patterns) {
-            if (matches(pattern, path)) {
+        int segmentCount = start <= end ? 1 : 0;
+        for (int i = start; i < end; i++) {
+            if (route.charAt(i) == '/' && ++segmentCount > MAX_SEGMENTS) {
+                throw new IllegalArgumentException("route has too many segments");
+            }
+        }
+        for (int i = 0; i < patterns.size(); i++) {
+            if (matches(patterns.get(i), route, start, end)) {
                 return true;
             }
         }
         return false;
     }
 
-    private static boolean matches(String[] pattern, String[] path) {
-        // Greedy segment glob matching with backtracking only to the latest '**'.
+    private static boolean matches(String[] pattern, String path, int start, int end) {
         int p = 0;
-        int s = 0;
+        int cursor = start;
         int star = -1;
         int consumed = -1;
-        while (s < path.length) {
+        while (cursor <= end) {
+            int stop = segmentEnd(path, cursor, end);
             if (p < pattern.length && pattern[p].equals("**")) {
                 star = p++;
-                consumed = s;
-            } else if (p < pattern.length && (pattern[p].equals("*") || pattern[p].equals(path[s]))) {
+                consumed = cursor;
+            } else if (p < pattern.length && (pattern[p].equals("*")
+                    || pattern[p].length() == stop - cursor
+                    && path.regionMatches(cursor, pattern[p], 0, stop - cursor))) {
                 p++;
-                s++;
-            } else if (star >= 0) {
+                cursor = stop + 1;
+            } else if (star >= 0 && consumed <= end) {
                 p = star + 1;
-                s = ++consumed;
+                consumed = segmentEnd(path, consumed, end) + 1;
+                cursor = consumed;
             } else {
                 return false;
             }
@@ -57,6 +67,11 @@ final class RouteTrie {
             p++;
         }
         return p == pattern.length;
+    }
+
+    private static int segmentEnd(String path, int cursor, int end) {
+        int slash = path.indexOf('/', cursor);
+        return slash < 0 || slash > end ? end : slash;
     }
 
     static String normalize(String route) {
