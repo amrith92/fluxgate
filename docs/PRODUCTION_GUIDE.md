@@ -148,6 +148,5 @@ replay; production telemetry cannot know ground-truth attacker labels.
 | High tail latency | Hot shared key, quota-saturated global reclaim, thread contention, profiler or GC effects. |
 | Memory pressure | Expanded class policies, sketch depth/width and cache size; verify actual heap, not only primitive arrays. |
 
-For evidence see [traffic replay](TRAFFIC_SHAPES.md), [performance plan](PERFORMANCE_PLAN.md)
-and [contended admission](CONTENDED_ADMISSION.md). Historical measurements are
-not deployment SLOs.
+For evidence see [traffic replay](TRAFFIC_SHAPES.md), [allocation-aware admission](ALLOCATION_AWARE_ADMISSION.md)
+and [contended admission](CONTENDED_ADMISSION.md). Benchmark results are not deployment SLOs.

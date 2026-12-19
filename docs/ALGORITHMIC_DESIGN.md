@@ -19,7 +19,7 @@ Elapsed monotonic time advances the clock at the current grant rate (the smaller
 previous and new observed rate at a change). This deliberately avoids retroactively
 crediting the elapsed interval at a newly increased rate.
 
-For key k, let A be virtual arrival time and T be virtual permit debt (the theoretical
+For a generic keyed budget, let A be virtual arrival time and T be virtual permit debt (the theoretical
 arrival time). The next debt is max(A,T)+1. Admit only when next debt <= A+B.
 On commit the exact resident, if any, is updated and **every** salted sketch row at k's
 position stores max(previous cell, next debt). On a cold lookup use the minimum of its
@@ -32,7 +32,9 @@ while resident. Eviction remains safe because all accepted debt was mirrored. Re
 virtual time subtracts the common baseline from sketch cells and discards cached hot
 state; a subsequent miss recovers conservative debt. This bounds floating-point
 magnitude, but rebasing costs O(depth*width) for one stripe and must be profiled.
-No fixed-window reset is used for enforcement.
+No fixed-window reset is used for enforcement. Known aggregate keys can instead use
+[pinned scalar admission](CONTENDED_ADMISSION.md) or optional
+[JVM-local escrow](LOCAL_PERMIT_ESCROW.md) without changing their quota entitlement.
 
 ## Composition
 
@@ -43,8 +45,10 @@ A separate policy with `keyBy: [policy]` provides an aggregate ceiling regardles
 caller identity. Legacy tuple semantics are retained for policies without `keyBy` and
 bounded to 256 contexts. Ambiguous legacy conjunctions never silently skip enforcement.
 
-A request gathers unique keys by policy and stripe, acquires affected locks in sorted
-(policy ID, stripe index) order, prepares all decisions, and commits only if all allow.
+A request gathers unique keys by policy and stripe, acquires affected locks in
+immutable numeric rank order (pinned aggregates before ordinary stripes), prepares
+all decisions, and commits only if all allow. With escrow enabled, escrow locks
+precede conventional locks in mixed transactions.
 Frequency/cache metadata may change on denied attempts but debt does not. Diagnostic
 callbacks run after lock release and cannot retroactively change admission. One matched
 request contributes one offered-demand sample and one outcome, not one per binding.

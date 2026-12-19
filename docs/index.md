@@ -25,6 +25,6 @@ Ratebraid is an embedded Java 17+ rate limiter for high-cardinality traffic. It 
 - [Anonymous goodput protection](ANONYMOUS_GOODPUT.md)
 - [Adaptive local permit escrow](LOCAL_PERMIT_ESCROW.md)
 - [Optional instruction-level profiling](PROFILING.md)
-- [Hardening audit](HARDENING_AUDIT.md)
+- [Allocation-aware admission](ALLOCATION_AWARE_ADMISSION.md)
 
 The quota control plane is optional. Standalone and static-plan deployments remain fully local; leased allocation is an explicit integration mode with a hard local ceiling.

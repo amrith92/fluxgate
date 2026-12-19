@@ -1,15 +1,15 @@
 # Stable release and Maven Central
 
-Ratebraid is the approved public project name. The first stable release is
-intentionally blocked until the rename is merged, the GitHub repository is
-renamed to `amrith92/ratebraid`, the namespace is verified, and the release
-environment is configured. Do not publish under the former project name.
+Ratebraid publishes signed library artifacts under `io.github.amrith92` from
+`amrith92/ratebraid`. The first stable release is
+[v1.0.0](https://github.com/amrith92/ratebraid/releases/tag/v1.0.0).
+This guide is for maintainers publishing subsequent immutable versions.
 
 ## One-time owner setup
 
 1. Sign into [Sonatype Central Portal](https://central.sonatype.com/) using the
-   GitHub account. Verify the proposed namespace `io.github.amrith92` or the
-   namespace you own. See [namespace verification](https://central.sonatype.org/register/namespace/).
+   GitHub account. Verify ownership of the release namespace `io.github.amrith92`;
+   see [namespace verification](https://central.sonatype.org/register/namespace/).
 2. Generate a [Central Portal user token](https://central.sonatype.org/publish/generate-portal-token/).
    The Portal issues a username and password/token pair; these are not your
    GitHub username/password.
@@ -20,7 +20,9 @@ environment is configured. Do not publish under the former project name.
 
    ```sh
    gpg --list-secret-keys --keyid-format LONG
-   gpg --armor --export-secret-keys <KEY_FINGERPRINT> > release-private.asc
+   # Set KEY_FINGERPRINT to the selected signing key fingerprint first.
+   umask 077
+   gpg --armor --export-secret-keys "${KEY_FINGERPRINT:?Set the signing key fingerprint}" > release-private.asc
    ```
 
    Run on a trusted machine, restrict access to the export and remove it after
@@ -29,21 +31,17 @@ environment is configured. Do not publish under the former project name.
    `main` and configure a required reviewer (recommended). Add environment
    secrets: `CENTRAL_USERNAME`, `CENTRAL_TOKEN`, `CENTRAL_GPG_PRIVATE_KEY`
    (entire ASCII-armored signing key), `CENTRAL_GPG_PASSPHRASE`.
-5. Set environment variable `RELEASE_GROUP` to the verified Maven group
-   (default `io.github.amrith92`). After the rename PR is merged, set
-   `RELEASE_ARTIFACT_PREFIX` to `ratebraid`. The workflow rejects other artifact
-   prefixes and will not publish until the repository has the new name.
+5. Set environment variables `RELEASE_GROUP=io.github.amrith92` and
+   `RELEASE_ARTIFACT_PREFIX=ratebraid`. The workflow checks the expected
+   repository and artifact prefix.
 
 ## Release
 
-The target initial stable version is 1.0.0, subject to full review and passing
-CI. Merge all applicable ready changes, confirm the merged main CI results,
+Choose a new, unpublished final semantic version following the API compatibility
+contract. Merge all applicable reviewed changes, confirm the exact main CI results,
 then manually select Actions → Stable release to Maven Central → Run workflow
-on main and provide the final semantic version. No tag push by itself can publish.
-Rename the repository in GitHub Settings only after dependent PRs are safely
-merged/rebased and CI is green. Update external integrations and local Git
-remotes to the new repository URL, and verify the preserved historical
-benchmark refs. Do not run against a pre-rename commit.
+on main and provide the version. No tag push by itself can publish. Preserve
+existing tags and historical benchmark refs.
 
 Publishing waits for Java 17/21 builds, unit and admission invariants, heavy-tail
 and severe attack replays, and the current Spring Boot 4 compatibility test.
@@ -74,16 +72,16 @@ need credentials:
 ```
 
 Signed staging is possible with the same environment variables as the release
-workflow. Use a new staging directory for every candidate, since versions
-and release files must never be silently overwritten.
+workflow. Substitute an unpublished version for the example (1.0.1 below) and
+use a fresh staging directory. Release files must never be silently overwritten.
 
 ```sh
 ./gradlew --no-daemon clean stageCentralArtifacts -PcentralRelease=true \
-  -PreleaseVersion=1.0.0 -PreleaseGroup=io.github.amrith92 \
+  -PreleaseVersion=1.0.1 -PreleaseGroup=io.github.amrith92 \
   -PreleaseArtifactPrefix=ratebraid
 python3 scripts/central_bundle.py --staging build/central-staging \
   --destination build/central-bundle.zip --group io.github.amrith92 \
-  --prefix ratebraid --version 1.0.0
+  --prefix ratebraid --version 1.0.1
 ```
 
 The signing key's public half must be in the verifying GPG keyring.
