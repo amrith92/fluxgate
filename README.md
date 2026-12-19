@@ -115,25 +115,31 @@ also deny otherwise allowed requests under all-match enforcement.
 
 The default is standalone admission. No quota service, network, gossip, or
 external datastore is needed. For a deployment-wide budget, use a common immutable
-weight plan with unique, non-overlapping JVM member identities:
+weight plan with unique, non-overlapping JVM member identities. For example,
+two Google Cloud regions in India (Mumbai: `asia-south1`, Delhi: `asia-south2`)
+with region-prefixed member IDs:
 
 ```java
 StaticQuotaPlan plan = StaticQuotaPlan.weighted(Map.of(
-        "kr-0", 30L, "kr-1", 30L, "tw-0", 40L));
+        "asia-south1-node-0", 30L,
+        "asia-south1-node-1", 30L,
+        "asia-south2-node-0", 40L));
 Ratebraid gate = Ratebraid.builder()
         .withPolicySet(policies)
-        .withStaticQuotaPlan(plan, "kr-0")
+        .withStaticQuotaPlan(plan, "asia-south1-node-0")
         .build();
 ```
 
 For a global rate of 1,000/s and burst of 100, the plan assigns roughly 300/s
-and at most 30 burst tokens to each KR instance and 400/s and at most 40 to TW.
+and at most 30 burst tokens to each `asia-south1` member, and 400/s and
+at most 40 burst tokens to the `asia-south2` member.
 Rate and burst rounding is conservative. The plan starts with empty buckets by
 default on each process start, preventing repeated restart bursts without storage;
 lazy stripes inherit only the refill earned since the first observed request. `withQuotaShare(0.25)` is a simpler
 manual alternative; use `withEmptyStart(true)` for conservative restart behavior.
 Raw local or gossip QPS cannot expand any allocation. Membership changes require
 non-overlapping assignments; do not run two live instances under the same identity.
+These are example member IDs, not a cloud-provider dependency.
 
 An optional allocator may reduce and renew grants within a preassigned hard ceiling.
 It is not required by either standalone or static-plan deployments.

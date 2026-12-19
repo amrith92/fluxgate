@@ -20,13 +20,15 @@ only rejected requests.
 | Manual fixed fractions | `withQuotaShare(share).withEmptyStart(true)` | Operator must ensure fractions sum to at most one, including overlapping deployments. |
 | Trusted allocator already exists | `withLeasedQuotaShare(ceiling)` | Missing or expired lease denies; allocator can only reduce/renew within ceiling. |
 
-Example: four active members with global 2000/s and burst 400. Allocate
+Example: four active members across `asia-south1` and `asia-south2`
+with global 2000/s and burst 400. Allocate
 25% each; each member gets 500/s and at most 100 initial burst capacity. Use
 one stable unique identity per live process:
 
 ```java
-var plan = StaticQuotaPlan.weighted(Map.of("kr-0", 1L, "kr-1", 1L,
-        "tw-0", 1L, "tw-1", 1L));
+var plan = StaticQuotaPlan.weighted(Map.of(
+        "asia-south1-node-0", 1L, "asia-south1-node-1", 1L,
+        "asia-south2-node-0", 1L, "asia-south2-node-1", 1L));
 var gate = Ratebraid.builder().withConfig(Path.of("limits.yaml"))
         .withStaticQuotaPlan(plan, memberId).build();
 ```

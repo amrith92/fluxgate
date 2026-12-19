@@ -10,7 +10,7 @@ It remains JVM-local: no quota service, network, background timer or gossip.
 ```java
 Ratebraid gate = Ratebraid.builder()
         .withPolicySet(policies)
-        .withStaticQuotaPlan(plan, "kr-0") // optional; standalone also works
+        .withStaticQuotaPlan(plan, "asia-south1-node-0") // optional; standalone also works
         .withLocalEscrow(4, 16, true) // workers, reclaim batch, adaptive ownership
         .build();
 
