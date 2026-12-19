@@ -1,5 +1,7 @@
 # Contended admission and local capacity isolation
 
+See [release benchmark visualizations and measured results](BENCHMARKS.md).
+
 Correctness is a hard constraint:
 one atomic permit transaction, static regional ownership by default, bounded state,
 and no contention-based rejection.

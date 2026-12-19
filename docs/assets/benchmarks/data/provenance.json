@@ -1,0 +1,36 @@
+{
+  "snapshot_date": "2026-12-19",
+  "release": "1.0.0",
+  "release_source_commit": "434c97266916e8d4b754346faef101dcaa8579fb",
+  "ci_run": "https://github.com/amrith92/ratebraid/actions/runs/50460504934",
+  "artifacts": [
+    {"name":"traffic-shape-evidence","id":17298333061,"sha256":"04a34ee87793c8298593deb4f9d7690a32b39b9e45eb283ee0b25721b5fcb3ad","data":"traffic-shapes.csv","transformation":"original CSV"},
+    {"name":"admission-lane-evidence","id":17299035009,"sha256":"f479f3171112097ebcad8eb6418ec3d462ae4d15c07594d841ee7a7c3c538d65","data":"admission-lanes.csv","transformation":"original CSV"},
+    {"name":"admission-jmh-smoke","id":17298916276,"sha256":"11390067d0f95f8f09e5cd6b634f9463ad0c4a7a2096d3237c06ad19a94975ea","data":"jmh-summary.csv","transformation":"compact summary of JMH JSON; benchmark package removed, primary score and unit, sample-time percentiles, normalized allocation, allowed/denied event counts, run configuration and JDK retained where present"},
+    {"name":"local-escrow-evidence","id":17299135898,"sha256":"ddabf8504918f3555081549af05d27d83b03bac2347f70cfa59a981cb8822aab","data":"escrow-replay.csv","transformation":"original CSV"}
+  ],
+  "artifact_digest_scope":"SHA-256 of downloaded artifact archives verified against CI metadata; original artifacts can expire, checked-in data persists.",
+  "baseline_refs": {
+    "benchmark-baselines/hardened-admission":"c2da2e31059500d33173b12657953b57b5d09b45",
+    "benchmark-baselines/primitive-admission":"01d5612ab08b649abbd8896ad307b5ddd6407e1a"
+  },
+  "jmh": {
+    "single_thread":"same runner, 1 fork, 2 x 1 s warmup, 3 x 1 s measurement, average time",
+    "contention":"same runner, 1 fork, 1 x 1 s warmup, 2 x 1 s measurement, sample time for tails; selected rows use four threads",
+    "events":"allowed and denied are JMH event counters, not rates",
+    "limitations":"short smoke measurements; not a cross-machine statistical study, end-to-end service latency or network test"
+  },
+  "cardinality": {
+    "data":"cardinality.csv",
+    "source":"https://github.com/amrith92/ratebraid/blob/434c97266916e8d4b754346faef101dcaa8579fb/core/src/test/java/io/ratebraid/core/CardinalityExperiment.java",
+    "source_blob":"b96b65be909f67f64fe85cc200c126af5baa4343",
+    "maven":"io.github.amrith92:ratebraid-core:1.0.0",
+    "core_jar_sha256":"a2cdf29ef8c0cd2ada3b4883224c1f6d93f0e964b75f08d9f8a4b9baed8b1a10",
+    "jdk":"21.0.13.1",
+    "invocation":"java -Xmx512m -cp 'lib/*' CardinalityExperiment.java WIDTH (lib contains released core JAR and resolved runtime dependencies, checksums verified)",
+    "trials":"3 independent JVMs per width at 65536, 131072, 262144; 1 preliminary pilot excluded",
+    "workload":"1,000,000 distinct integer keys over 60 logical seconds, depth 4, default 65536 hot capacity, per-key rate 1/s and burst 1",
+    "estimated_memory":"depth times width times 24 bytes of primitive arrays, excluding all other memory; not measured heap"
+  },
+  "renderer":{"matplotlib":"3.10.8","numpy":"2.3.5","script":"scripts/render_benchmark_charts.py"}
+}

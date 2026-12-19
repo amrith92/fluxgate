@@ -4,6 +4,8 @@ Ratebraid is an embedded Java 17+ rate limiter for high-cardinality traffic. It 
 a bounded exact hot-key cache with a conservative approximate debt ledger for the long tail.
 Decisions are local to the JVM: no network or external datastore is required.
 
+![Isometric Ratebraid architecture: matched independent budgets, atomic decision, bounded keyed state, regional entitlement and optional local escrow](docs/assets/ratebraid-architecture.svg)
+
 Install version 1.0.0 from Maven Central:
 
 ```groovy
@@ -16,8 +18,11 @@ See the [getting started guide](docs/GETTING_STARTED.md) and the [stable release
 
 ## Documentation
 
+**[Read the documentation site](https://amrith92.github.io/ratebraid/)**
+
 | Guide | Start here for |
 | --- | --- |
+| [Concepts](docs/CONCEPTS.md) | Admission, independent budgets, bounded state and isolation |
 | [Getting started](docs/GETTING_STARTED.md) | Maven Central installation, Java integration, runnable examples |
 | [Policy reference](docs/POLICY_REFERENCE.md) | YAML fields, matchers, independent keys and traffic-class reservations |
 | [Production operations](docs/PRODUCTION_GUIDE.md) | Deployment modes, trusted metadata, rollout, metrics, troubleshooting |
@@ -26,7 +31,7 @@ See the [getting started guide](docs/GETTING_STARTED.md) and the [stable release
 | [Resilience4j integration](docs/RESILIENCE4J.md) | Real 2.x decorators, retries, circuit breakers and async handling |
 | [Tuning](docs/TUNING_GUIDE.md) | Memory sizing and performance trade-offs |
 | [Algorithm and guarantees](docs/ALGORITHMIC_DESIGN.md) | Safety envelope, high-cardinality state and quota boundaries |
-| [Performance evidence](docs/CONTENDED_ADMISSION.md) | Contended admission and [traffic replay](docs/TRAFFIC_SHAPES.md) |
+| [Benchmark visualizations](docs/BENCHMARKS.md) | Measured safety, cardinality, goodput, overhead and escrow trade-offs |
 | [Optional instruction profiling](docs/PROFILING.md) | Investigating JVM instruction hotspots |
 
 ## Guarantees and limits

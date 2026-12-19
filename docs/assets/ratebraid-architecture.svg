@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 650" role="img" aria-labelledby="title desc">
+  <title id="title">Ratebraid — isometric section through the admission gate</title>
+  <desc id="desc">Trusted request context enters matched independent policy, identity, and source budgets in a single atomic transaction. Bounded keyed state consists of a resident exact cache and striped approximate debt ledger. Pinned aggregate budgets may optionally use worker-local escrow. Static regional entitlement sets local rate and burst, or an optional trusted lease reduces the ceiling. Admit commits every applicable debit; deny commits none.</desc>
+  <defs>
+    <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V7" stroke="#111" stroke-width=".6"/></pattern>
+    <pattern id="fine" width="5" height="5" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".55" fill="#111"/></pattern>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 1 7 4 0 7" fill="none" stroke="#111" stroke-width="1.2"/></marker>
+    <style>text{font-family:Georgia,'Times New Roman',serif;fill:#111} .label{font-size:17px;font-weight:bold} .small{font-size:15px} .micro{font-size:13px} .axis{fill:none;stroke:#111;stroke-width:1.35;marker-end:url(#arrow)} .lead{fill:none;stroke:#111;stroke-width:1;stroke-dasharray:3 3} .edge{stroke:#111;stroke-width:1.6;stroke-linejoin:round;fill:#fff} .face{stroke:#111;stroke-width:1.6;stroke-linejoin:round;fill:url(#hatch)} .line{stroke:#111;stroke-width:1.1;fill:none}</style>
+  </defs>
+  <rect width="1040" height="650" fill="#fff"/>
+  <path d="M30 77H1010 M30 590H1010" stroke="#111" stroke-width="1"/>
+  <text x="30" y="42" font-size="28" letter-spacing="2">RATEBRAID</text>
+  <text x="30" y="64" class="small" font-style="italic">Isometric section of the local admission mechanism</text>
+  <text x="1010" y="44" text-anchor="end" font-size="16" letter-spacing="1.5">ARCHITECTURE</text>
+  <!-- External inputs and optional controls. -->
+  <text x="35" y="113" class="label">Request context</text>
+  <text x="35" y="134" class="small">canonical route, source, identity</text>
+  <path class="axis" d="M100 148 100 170 287 278"/>
+  <text x="1007" y="106" text-anchor="end" class="label">Regional entitlement</text>
+  <text x="1007" y="127" text-anchor="end" class="small">static share of rate &amp; burst</text>
+  <text x="1007" y="147" text-anchor="end" class="micro" font-style="italic">optional trusted lease ≤ ceiling</text>
+  <path class="axis" d="M788 155 766 169 725 193"/>
+  <!-- Isometric base; axis vectors (170,98), (-230,133). -->
+  <path class="edge" d="M292 433 522 300 851 490 621 623Z" transform="translate(0 -65)"/>
+  <path class="face" d="M292 368 621 558 621 579 292 389Z"/>
+  <path class="face" d="M621 558 851 425 851 446 621 579Z"/>
+  <!-- Budget layers on the same atomic decision plane. -->
+  <path class="edge" d="M292 278 522 145 851 335 621 468Z"/>
+  <path class="face" d="M292 278 621 468 621 491 292 301Z"/>
+  <path class="face" d="M621 468 851 335 851 358 621 491Z"/>
+  <path class="line" d="M382 226 711 416 M450 187 779 377"/>
+  <!-- Three independent gates. -->
+  <g>
+    <path class="edge" d="M366 271 419 240 474 272 421 303Z"/><path class="face" d="M366 271 421 303 421 323 366 291Z"/><path class="face" d="M421 303 474 272 474 292 421 323Z"/>
+    <text x="420" y="278" text-anchor="middle" class="label">A</text>
+    <path class="edge" d="M479 246 532 215 587 247 534 278Z"/><path class="face" d="M479 246 534 278 534 298 479 266Z"/><path class="face" d="M534 278 587 247 587 267 534 298Z"/>
+    <text x="533" y="252" text-anchor="middle" class="label">I</text>
+    <path class="edge" d="M590 221 643 190 698 222 645 253Z"/><path class="face" d="M590 221 645 253 645 273 590 241Z"/><path class="face" d="M645 253 698 222 698 242 645 273Z"/>
+    <text x="644" y="227" text-anchor="middle" class="label">S</text>
+  </g>
+  <path class="axis" d="M318 290 356 312 406 341"/>
+  <path class="axis" d="M422 328 458 349 503 375"/>
+  <path class="axis" d="M535 302 572 324 619 351"/>
+  <path class="axis" d="M645 277 683 299 729 326"/>
+  <!-- Bracket and arrows express conjunction, not a sequential debit. -->
+  <path class="line" d="M407 342 508 400 744 264" stroke-dasharray="4 3"/>
+  <path class="line" d="M503 375 544 351 M619 351 655 330 M729 326 744 317 744 264"/>
+  <path class="edge" d="M641 376 700 342 758 376 699 410Z"/><text x="700" y="382" text-anchor="middle" font-size="23">∧</text>
+  <path class="axis" d="M744 317 700 342"/>
+  <path class="axis" d="M758 376 875 309"/>
+  <text x="1004" y="274" text-anchor="end" class="label">Admit</text><text x="1004" y="292" text-anchor="end" class="small">commit all debits</text>
+  <path class="axis" d="M700 410 835 488"/>
+  <text x="1005" y="495" text-anchor="end" class="label">Deny</text><text x="1005" y="516" text-anchor="end" class="small">commit none</text>
+  <!-- Ledger section, shown below the decision plate. -->
+  <path class="edge" d="M318 350 387 310 473 360 404 400Z"/><path class="face" d="M318 350 404 400 404 447 318 397Z"/><path class="face" d="M404 400 473 360 473 407 404 447Z"/>
+  <path class="line" d="M328 356 414 406 M328 365 414 415 M328 374 414 424 M328 383 414 433"/>
+  <path class="edge" d="M463 434 532 394 609 439 540 479Z"/><path class="face" d="M463 434 540 479 540 526 463 481Z"/><path class="face" d="M540 479 609 439 609 486 540 526Z"/>
+  <path class="line" d="M483 446 483 491 M503 458 503 503 M523 470 523 515 M463 450 540 495 M463 466 540 511"/>
+  <path class="edge" d="M640 483 704 446 779 489 715 526Z"/><path class="face" d="M640 483 715 526 715 552 640 509Z"/><path class="face" d="M715 526 779 489 779 515 715 552Z"/>
+  <path class="line" d="M660 471 735 514 M680 459 755 502 M665 498 729 461 M690 512 754 475"/>
+  <!-- Call-outs. -->
+  <text x="35" y="220" class="label">Matched budgets</text>
+  <text x="35" y="242" class="small">A — aggregate</text><text x="35" y="263" class="small">I — account / identity</text><text x="35" y="284" class="small">S — source</text>
+  <path class="lead" d="M180 226 248 226 366 271"/>
+  <text x="35" y="372" class="label">Exact hot-key cache</text><text x="35" y="393" class="small">bounded resident entries</text><path class="lead" d="M210 376 318 376"/>
+  <text x="35" y="469" class="label">Striped debt ledger</text><text x="35" y="490" class="small">bounded sketch for generic keys</text><text x="35" y="511" class="micro" font-style="italic">collisions may conservatively deny</text><path class="lead" d="M240 465 463 465"/>
+  <path class="lead" d="M779 511 860 558 1004 558"/>
+  <text x="1004" y="545" text-anchor="end" class="label">Local worker escrow</text><text x="1004" y="579" text-anchor="end" class="micro" font-style="italic">optional pinned aggregate path</text>
+  <text x="30" y="618" class="small"><tspan font-weight="bold">Fig. 1.</tspan> The gate admits iff all selected budgets admit; state and decisions remain JVM-local.</text>
+  <text x="30" y="640" class="micro" font-style="italic">Conceptual section; the same atomic transaction covers scalar, keyed and optional escrow budgets. Not to scale.</text>
+</svg>

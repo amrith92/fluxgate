@@ -12,11 +12,11 @@ relative_links:
   enabled: true
   collections: true
 header_pages:
+  - CONCEPTS.md
   - GETTING_STARTED.md
   - POLICY_REFERENCE.md
   - PRODUCTION_GUIDE.md
-  - SPRING_BOOT.md
-  - RESILIENCE4J.md
+  - BENCHMARKS.md
   - TUNING_GUIDE.md
 exclude:
   - README.md

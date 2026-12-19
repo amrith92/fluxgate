@@ -1,5 +1,7 @@
 # Protecting anonymous goodput
 
+See [release benchmark visualizations and measured results](BENCHMARKS.md).
+
 Anonymous saturation is a capacity-isolation problem before it is a classification problem. Ratebraid can keep trusted traffic productive during an anonymous flood without a quota service, but it cannot distinguish legitimate and abusive requests that present the same trusted inputs. Measure successful legitimate work, not the percentage of requests rejected.
 
 ## Reserve capacity by trusted class

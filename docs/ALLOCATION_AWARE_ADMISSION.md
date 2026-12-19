@@ -1,5 +1,7 @@
 # Allocation-aware admission
 
+See [release benchmark visualizations and measured results](BENCHMARKS.md).
+
 The low-allocation admission paths preserve local quota ceilings, lease expiry/fencing,
 empty-start epochs, atomic composition, canonical HMAC keys and the conservative debt
 ledger.

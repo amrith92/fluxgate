@@ -8,8 +8,11 @@ description: Production documentation for Ratebraid.
 
 Ratebraid is an embedded Java 17+ rate limiter for high-cardinality traffic. It provides compositional, transactional enforcement across independent budgets while keeping state bounded and coordination optional.
 
+![Isometric section of the local admission mechanism](assets/ratebraid-architecture.svg)
+
 ## Start here
 
+- [Concepts](CONCEPTS.md) — understand rate, burst, independent budgets, bounded state and quota isolation.
 - [Getting started](GETTING_STARTED.md) — installation, first policy, Java integration and examples.
 - [Policy reference](POLICY_REFERENCE.md) — matchers, independent key dimensions, partitions and validation.
 - [Spring Boot](SPRING_BOOT.md) — opt-in MVC auto-configuration and trusted request identity.
@@ -19,6 +22,7 @@ Ratebraid is an embedded Java 17+ rate limiter for high-cardinality traffic. It 
 
 ## Design and evidence
 
+- [Benchmarks and visualizations](BENCHMARKS.md) — measured high-cardinality, exact-reference, isolation, allocation and escrow results.
 - [Algorithm and guarantees](ALGORITHMIC_DESIGN.md)
 - [Contended admission](CONTENDED_ADMISSION.md)
 - [Traffic-shape experiments](TRAFFIC_SHAPES.md)
