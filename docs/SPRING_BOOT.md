@@ -20,7 +20,7 @@ repositories {
     mavenCentral()
 }
 dependencies {
-    implementation 'io.github.amrith92:fluxgate-spring-boot-starter:1.0.0-SNAPSHOT'
+    implementation 'io.github.amrith92:ratebraid-spring-boot-starter:1.0.0-SNAPSHOT'
     // Your application already supplies the appropriate Spring Boot web stack.
 }
 ```
@@ -30,7 +30,7 @@ dependencies {
 Add to `application.yaml`:
 
 ```yaml
-fluxgate:
+ratebraid:
   enabled: true
   policy-location: classpath:rate-limits.yaml
   shard-capacity: 65536
@@ -90,8 +90,8 @@ Override identity metadata with a bean:
 
 ```java
 @Bean
-FluxGateRequestContextResolver rateLimitContext() {
-    return (request, route) -> new FluxGate.RequestContext() {
+RatebraidRequestContextResolver rateLimitContext() {
+    return (request, route) -> new Ratebraid.RequestContext() {
         public String ip() { return request.getRemoteAddr(); }
         public String route() { return route; }
         public Map<String, String> attributes() {
@@ -107,9 +107,9 @@ An omitted account or tenant shares the missing-value budget. Trusted traffic
 classification and route groups can likewise be supplied by a custom
 resolver; never promote clients based solely on a client-provided field.
 
-A user-defined `FluxGate` bean replaces the default one. Set
-`fluxgate.mvc.enabled=false` for programmatic checks only, or leave
-`fluxgate.enabled=false` (default) to disable automatic beans/interception.
+A user-defined `Ratebraid` bean replaces the default one. Set
+`ratebraid.mvc.enabled=false` for programmatic checks only, or leave
+`ratebraid.enabled=false` (default) to disable automatic beans/interception.
 An enabled auto-created gate requires a nonempty valid policy file; allowed
 locations are `classpath:` or `file:`. Remote policy fetching is not supported.
 A user-provided gate owns its configuration and safety validation.
@@ -119,7 +119,7 @@ A user-provided gate owns its configuration and safety validation.
 Default operation needs no service. For fixed membership, add:
 
 ```yaml
-fluxgate:
+ratebraid:
   member-id: kr-0
   member-weights:
     kr-0: 3
@@ -137,7 +137,7 @@ started by the starter.
 Optional worker-local escrow:
 
 ```yaml
-fluxgate:
+ratebraid:
   escrow:
     workers: 4
     adaptive: true

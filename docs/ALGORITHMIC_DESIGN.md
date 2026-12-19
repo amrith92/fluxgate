@@ -1,4 +1,4 @@
-# FluxGate admission and allocation design
+# Ratebraid admission and allocation design
 
 ## Contract
 

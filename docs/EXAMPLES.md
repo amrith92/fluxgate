@@ -12,7 +12,7 @@ var bindings = compiledPolicies.bindings(context, secret);
 var outcome = limiter.checkBindings(bindings, System.nanoTime());
 ```
 
-Prefer the public `FluxGate.check` facade. If using the adapter, call
+Prefer the public `Ratebraid.check` facade. If using the adapter, call
 `acquireBindings(bindings)` once and inspect the same outcome's retry duration.
 For one already resolved policy/key, `adapter.acquire(keyHash)` is the single-call
 alternative. The legacy `tryAcquire`/ `retryAfter` pair is only safe for a preceding

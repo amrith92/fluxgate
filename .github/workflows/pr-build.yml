@@ -44,11 +44,11 @@ jobs:
           ns = {"m": "http://maven.apache.org/POM/4.0.0"}
           for name, expected in {
               "core": set(),
-              "api": {"fluxgate-core"},
-              "resilience4j": {"fluxgate-api"},
-              "spring-boot-starter": {"fluxgate-api"},
+              "api": {"ratebraid-core"},
+              "resilience4j": {"ratebraid-api"},
+              "spring-boot-starter": {"ratebraid-api"},
           }.items():
-              artifact = "fluxgate-" + name
+              artifact = "ratebraid-" + name
               path = base / artifact / "1.0.0-ci"
               pom = ET.parse(path / (artifact + "-1.0.0-ci.pom"))
               deps = {d.findtext("m:artifactId", namespaces=ns)
@@ -57,12 +57,12 @@ jobs:
               assert deps == expected, (artifact, deps)
               assert (path / (artifact + "-1.0.0-ci.jar")).is_file()
           PYTHON
-          ./gradlew :examples:run --args=resilience4j > /tmp/fluxgate-example.log
-          cat /tmp/fluxgate-example.log
-          grep -q 'Account a: checkout payload' /tmp/fluxgate-example.log
-          grep -q 'Account a: HTTP 429' /tmp/fluxgate-example.log
-          grep -q 'Account b: checkout payload' /tmp/fluxgate-example.log
-          grep -q 'Account c: HTTP 429' /tmp/fluxgate-example.log
+          ./gradlew :examples:run --args=resilience4j > /tmp/ratebraid-example.log
+          cat /tmp/ratebraid-example.log
+          grep -q 'Account a: checkout payload' /tmp/ratebraid-example.log
+          grep -q 'Account a: HTTP 429' /tmp/ratebraid-example.log
+          grep -q 'Account b: checkout payload' /tmp/ratebraid-example.log
+          grep -q 'Account c: HTTP 429' /tmp/ratebraid-example.log
 
       - name: Test Spring Boot 4 and stage signed Central bundle (Java 21)
         if: matrix.java == 21
@@ -76,8 +76,8 @@ jobs:
           export CENTRAL_GPG_PRIVATE_KEY
           CENTRAL_GPG_PRIVATE_KEY=$(gpg --batch --pinentry-mode loopback --passphrase '' --armor --export-secret-keys)
           export CENTRAL_GPG_PASSPHRASE=''
-          ./gradlew --no-daemon stageCentralArtifacts -PcentralRelease=true -PreleaseVersion=1.0.0 -PreleaseArtifactPrefix=release-smoke
-          python3 scripts/central_bundle.py --staging build/central-staging --destination /tmp/release-smoke.zip --group io.github.amrith92 --prefix release-smoke --version 1.0.0
+          ./gradlew --no-daemon stageCentralArtifacts -PcentralRelease=true -PreleaseVersion=1.0.0 -PreleaseArtifactPrefix=ratebraid
+          python3 scripts/central_bundle.py --staging build/central-staging --destination /tmp/release-smoke.zip --group io.github.amrith92 --prefix ratebraid --version 1.0.0
           unzip -t /tmp/release-smoke.zip
 
       - name: Traffic shape replay (Java 21)
@@ -119,9 +119,9 @@ jobs:
           # same runner; the extra candidate benchmarks exercise the new API.
           BASE_SHA=c2da2e31059500d33173b12657953b57b5d09b45
           if git cat-file -e "$BASE_SHA^{commit}"; then
-            git worktree add --detach /tmp/fluxgate-perf-baseline "$BASE_SHA"
-            (cd /tmp/fluxgate-perf-baseline && ./gradlew :benchmarks:jmhJar)
-            BASE_JAR=$(find /tmp/fluxgate-perf-baseline/benchmarks/build/libs -name '*-jmh.jar' -print -quit)
+            git worktree add --detach /tmp/ratebraid-perf-baseline "$BASE_SHA"
+            (cd /tmp/ratebraid-perf-baseline && ./gradlew :benchmarks:jmhJar)
+            BASE_JAR=$(find /tmp/ratebraid-perf-baseline/benchmarks/build/libs -name '*-jmh.jar' -print -quit)
             test -n "$BASE_JAR"
             java -jar "$BASE_JAR" '.*AdmissionPathBenchmark\.(hot|unique|composite|facade)$' -bm avgt -tu ns -f 1 -wi 2 -i 3 -w 1s -r 1s -t 1 -prof gc -rf json -rff benchmarks/build/admission-smoke/baseline-single-thread.json
           elif [ "${GITHUB_HEAD_REF:-}" = "perf/primitive-admission" ]; then
@@ -135,9 +135,9 @@ jobs:
           # Compare the exact prior primitive-admission implementation on this runner.
           CONTENTION_BASE=01d5612ab08b649abbd8896ad307b5ddd6407e1a
           if git cat-file -e "$CONTENTION_BASE^{commit}"; then
-            git worktree add --detach /tmp/fluxgate-contention-baseline "$CONTENTION_BASE"
-            (cd /tmp/fluxgate-contention-baseline && ./gradlew :benchmarks:jmhJar)
-            CONTEND_JAR=$(find /tmp/fluxgate-contention-baseline/benchmarks/build/libs -name '*-jmh.jar' -print -quit)
+            git worktree add --detach /tmp/ratebraid-contention-baseline "$CONTENTION_BASE"
+            (cd /tmp/ratebraid-contention-baseline && ./gradlew :benchmarks:jmhJar)
+            CONTEND_JAR=$(find /tmp/ratebraid-contention-baseline/benchmarks/build/libs -name '*-jmh.jar' -print -quit)
             test -n "$CONTEND_JAR"
             java -jar "$CONTEND_JAR" '.*AdmissionPathBenchmark\.(boundHot|boundUnique|boundComposite)$' -bm sample -tu ns -f 1 -wi 1 -i 2 -w 1s -r 1s -t 4 -prof gc -rf json -rff benchmarks/build/admission-smoke/baseline-contention.json
           elif [ "${GITHUB_HEAD_REF:-}" = "perf/contended-admission" ]; then

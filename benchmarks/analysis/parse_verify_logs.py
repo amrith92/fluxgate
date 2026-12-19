@@ -19,9 +19,9 @@ if not out_files:
     print('No out_*.log files found in', results)
     raise SystemExit(0)
 
-verify_line_re = re.compile(r'fluxgate.benchmark.verify,.*promotionPrecision=([^,]+),meanTierBRelativeError=([^,]+),promoted=([^,]+),topK=([^\s]+)')
+verify_line_re = re.compile(r'(?:ratebraid|fluxgate)\.benchmark\.verify,.*promotionPrecision=([^,]+),meanTierBRelativeError=([^,]+),promoted=([^,]+),topK=([^\s]+)')
 heap_re = re.compile(r'heapUsedBytes=(\d+)')
-topk_re = re.compile(r'FluxGateLimiterBenchmark: top-\d+ ground-truth keys: \{([^}]*)\}')
+topk_re = re.compile(r'(?:Ratebraid|FluxGate)LimiterBenchmark: top-\d+ ground-truth keys: \{([^}]*)\}')
 
 for out in out_files:
     text = out.read_text()

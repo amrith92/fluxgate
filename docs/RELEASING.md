@@ -1,10 +1,9 @@
 # Stable release and Maven Central
 
-Do not publish under the old project name: another rate-limiting project already
-publishes artifacts using it. The public release is intentionally blocked until
-the owner settles a new name, confirms the namespace, and sets the release
-environment. Java package and public API naming must also be reviewed before the
-first stable version. Source snapshots retain the current development names.
+Ratebraid is the approved public project name. The first stable release is
+intentionally blocked until the rename is merged, the GitHub repository is
+renamed to `amrith92/ratebraid`, the namespace is verified, and the release
+environment is configured. Do not publish under the former project name.
 
 ## One-time owner setup
 
@@ -32,8 +31,8 @@ first stable version. Source snapshots retain the current development names.
    (entire ASCII-armored signing key), `CENTRAL_GPG_PASSPHRASE`.
 5. Set environment variable `RELEASE_GROUP` to the verified Maven group
    (default `io.github.amrith92`). After the rename PR is merged, set
-   `RELEASE_ARTIFACT_PREFIX` to the final lowercase artifact prefix.
-   The workflow intentionally rejects `fluxgate` and missing names.
+   `RELEASE_ARTIFACT_PREFIX` to `ratebraid`. The workflow rejects other artifact
+   prefixes and will not publish until the repository has the new name.
 
 ## Release
 
@@ -41,7 +40,10 @@ The target initial stable version is 1.0.0, subject to full review and passing
 CI. Merge all applicable ready changes, confirm the merged main CI results,
 then manually select Actions → Stable release to Maven Central → Run workflow
 on main and provide the final semantic version. No tag push by itself can publish.
-Do not run against a pre-rename commit.
+Rename the repository in GitHub Settings only after dependent PRs are safely
+merged/rebased and CI is green. Update external integrations and local Git
+remotes to the new repository URL, and verify the preserved historical
+benchmark refs. Do not run against a pre-rename commit.
 
 Publishing waits for Java 17/21 builds, unit and admission invariants, heavy-tail
 and severe attack replays, and the current Spring Boot 4 compatibility test.
@@ -78,10 +80,10 @@ and release files must never be silently overwritten.
 ```sh
 ./gradlew --no-daemon clean stageCentralArtifacts -PcentralRelease=true \
   -PreleaseVersion=1.0.0 -PreleaseGroup=io.github.amrith92 \
-  -PreleaseArtifactPrefix=your-final-name
+  -PreleaseArtifactPrefix=ratebraid
 python3 scripts/central_bundle.py --staging build/central-staging \
   --destination build/central-bundle.zip --group io.github.amrith92 \
-  --prefix your-final-name --version 1.0.0
+  --prefix ratebraid --version 1.0.0
 ```
 
 The signing key's public half must be in the verifying GPG keyring.

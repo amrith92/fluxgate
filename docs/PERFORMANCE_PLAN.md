@@ -7,12 +7,12 @@ ledger remain authoritative.
 
 ## APIs and ownership
 
-- Existing `FluxGate.check(RequestContext)` now runs through the compiled admission
+- Existing `Ratebraid.check(RequestContext)` now runs through the compiled admission
   plan and a gate-owned bounded pool of reusable request sessions. Allowed results
   are immutable singletons. A denied object result necessarily allocates.
-- `FluxGate.checkNanos(RequestContext)` returns **zero for admission**, positive
+- `Ratebraid.checkNanos(RequestContext)` returns **zero for admission**, positive
   nanoseconds for denial (`Long.MAX_VALUE` when no finite retry is available).
-- `FluxGate.newAdmissionSession()` is a thread-confined reusable worker scratch.
+- `Ratebraid.newAdmissionSession()` is a thread-confined reusable worker scratch.
   Call `session.checkNanos(PolicyContext, System.nanoTime())`. It evaluates the
   same policies, shares exactly the same ledger and quotas with the normal API,
   and does not retain a request context or raw identity. Never share one session

@@ -8,7 +8,7 @@ a rate limiter can classify malicious intent.
 ## Reproduce
 
 ```sh
-./gradlew :core:test --tests io.fluxgate.core.TrafficShapeTest
+./gradlew :core:test --tests io.ratebraid.core.TrafficShapeTest
 ./gradlew :core:trafficShapeExperiment
 ```
 
@@ -30,7 +30,7 @@ path). CI runs the smoke on Java 17 and 21; the Java 21 full replay uploads
   Both classes also have independent source and account budgets; all three
   applicable budgets must pass atomically. Rate and integer burst are
   allocated independently to each region. The trust classification is
-  supplied by the application, not inferred by FluxGate.
+  supplied by the application, not inferred by Ratebraid.
 - Every trace spans 60 logical seconds, divided into 10 ms bins. Requests
   within each bin share a timestamp (deliberately conservative microbursts).
   Benign offered load is 560 verified and 120 anonymous requests/s combined
