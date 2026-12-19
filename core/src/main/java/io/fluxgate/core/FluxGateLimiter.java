@@ -11,7 +11,7 @@ import io.fluxgate.core.policy.LimitPolicy;
 import io.fluxgate.core.policy.PolicyCompiler;
 
 import java.time.Duration;
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
@@ -60,39 +60,112 @@ public final class FluxGateLimiter {
     }
 
     public RateLimitOutcome check(long keyHash, LimitPolicy policy, long nowNanos) {
-        if (policy == null) {
-            return RateLimitOutcome.allow();
-        }
-        PermitLedger ledger = ledgerFor(policy).forKey(keyHash);
+        return outcome(checkNanos(keyHash, policy, nowNanos));
+    }
+
+    /** Zero means admitted; a positive value is the retry delay in nanoseconds. */
+    public long checkNanos(long keyHash, LimitPolicy policy, long nowNanos) {
+        return policy == null ? 0L : checkNanos(keyHash, ledgerFor(policy), nowNanos);
+    }
+
+    private long checkNanos(long keyHash, PolicyLedger policyLedger, long nowNanos) {
+        PermitLedger ledger = policyLedger.forKey(keyHash);
         ledger.lock.lock();
-        RateLimitOutcome outcome;
+        long retry;
         EwmaTrafficEstimator.AdaptiveState state;
         try {
             long effectiveNow = ledger.effectiveNow(nowNanos);
             state = estimator.recordLocalPermits(1L, effectiveNow);
             var grant = allocation.snapshot(effectiveNow);
-            double share = grant.share();
-            double rate = limitScaler.scale(policy.limitPerSecond(), share);
+            double rate = grant.generation() == -1L ? policyLedger.staticRate
+                    : limitScaler.scale(policyLedger.policy.limitPerSecond(), grant.share());
+            double burst = grant.generation() == -1L ? policyLedger.staticBurst
+                    : allocatedBurst(policyLedger.policy, grant.share());
             ledger.advance(effectiveNow, rate, grant.generation(),
-                    initialDebt(ledger, policy, grant, effectiveNow, rate));
-            PermitLedger.Prepared prepared = ledger.prepare(keyHash, rate, allocatedBurst(policy, share));
-            if (prepared.retryNanos() == 0) {
-                ledger.commit(prepared);
-                outcome = RateLimitOutcome.allow();
-            } else {
-                outcome = RateLimitOutcome.blocked(prepared.retryNanos());
+                    initialDebt(ledger, policyLedger.policy, grant, effectiveNow, rate));
+            retry = ledger.prepare(keyHash, rate, burst,
+                    ledger.singleProbe);
+            if (retry == 0L) {
+                ledger.commit(keyHash, ledger.singleProbe);
             }
         } finally {
             ledger.lock.unlock();
         }
-        record(outcome, state);
-        return outcome;
+        record(retry, state);
+        return retry;
+    }
+
+    private static RateLimitOutcome outcome(long retry) {
+        return retry == 0L ? RateLimitOutcome.allow() : RateLimitOutcome.blocked(retry);
     }
 
     /**
-     * All matched quota dimensions must allow; rejected requests consume no permits.
-     * Locks are acquired in policy ID order and callbacks run outside the locks.
+     * Bind a configured policy once for trusted code that already resolved its budget
+     * and canonical key. The handle is tied to this limiter and its immutable policy.
      */
+    public Budget bind(LimitPolicy policy) {
+        return new Budget(ledgerFor(policy));
+    }
+
+    public final class Budget {
+        private final PolicyLedger ledger;
+
+        private Budget(PolicyLedger ledger) {
+            this.ledger = ledger;
+        }
+
+        public long checkNanos(long keyHash, long nowNanos) {
+            return FluxGateLimiter.this.checkNanos(keyHash, ledger, nowNanos);
+        }
+    }
+
+    /** Caller-owned reusable transaction; not safe for concurrent use. */
+    public AdmissionBatch newBatch() {
+        return new AdmissionBatch();
+    }
+
+    public final class AdmissionBatch {
+        private final Workspace workspace = new Workspace();
+
+        private AdmissionBatch() {
+        }
+
+        public void add(Budget budget, long keyHash) {
+            if (workspace.inUse) {
+                throw new IllegalStateException("batch is executing");
+            }
+            if (budget.ledger.owner != FluxGateLimiter.this) {
+                throw new IllegalArgumentException("budget belongs to a different limiter");
+            }
+            workspace.add(budget.ledger, keyHash);
+        }
+
+        /** Consumes and clears all targets, even on rejection or exception. */
+        public long checkNanos(long nowNanos) {
+            if (workspace.inUse) {
+                throw new IllegalStateException("batch is executing");
+            }
+            workspace.inUse = true;
+            try {
+                return checkWorkspace(workspace, nowNanos);
+            } finally {
+                workspace.clear();
+                workspace.inUse = false;
+            }
+        }
+
+        public void clear() {
+            if (workspace.inUse) {
+                throw new IllegalStateException("batch is executing");
+            }
+            workspace.clear();
+        }
+    }
+
+    // Only transient targets are retained by this bounded scratch; no limiter/secret
+    // references are kept after a request. Rare large batches use ephemeral storage.
+    private static final ThreadLocal<Workspace> WORKSPACES = ThreadLocal.withInitial(Workspace::new);
+
     public RateLimitOutcome checkBindings(List<CompiledPolicySet.PolicyBinding> bindings, long nowNanos) {
         if (bindings.isEmpty()) {
             return RateLimitOutcome.allow();
@@ -101,27 +174,52 @@ public final class FluxGateLimiter {
             var binding = bindings.get(0);
             return check(binding.keys().get(0), binding.policy(), nowNanos);
         }
-        List<Target> targets = new ArrayList<>();
-        for (var binding : bindings) {
-            PolicyLedger policyLedger = ledgerFor(binding.policy());
-            for (long key : binding.keys()) {
-                int stripe = policyLedger.stripe(key);
-                targets.add(new Target(binding.policy(), stripe, key, policyLedger.shards[stripe]));
-            }
+        Workspace workspace = WORKSPACES.get();
+        if (workspace.inUse) {
+            workspace = new Workspace();
         }
-        targets.sort(Comparator.comparing((Target t) -> t.policy.id())
-                .thenComparingInt(t -> t.stripe).thenComparingLong(t -> t.key));
-        // Compact duplicates in place before taking locks. Policy IDs cannot refer
-        // to different budget parameters (ledgerFor validates every binding).
-        int count = 0;
-        for (Target target : targets) {
-            if (count == 0 || !target.sameKey(targets.get(count - 1))) {
-                targets.set(count++, target);
+        workspace.inUse = true;
+        try {
+            for (var binding : bindings) {
+                PolicyLedger ledger = ledgerFor(binding.policy());
+                for (long key : binding.keys()) {
+                    workspace.add(ledger, key);
+                }
             }
+            return outcome(checkWorkspace(workspace, nowNanos));
+        } finally {
+            workspace.clear();
+            workspace.inUse = false;
+        }
+    }
+
+    private long checkWorkspace(Workspace workspace, long nowNanos) {
+        int count = workspace.count;
+        if (count == 0) {
+            return 0L;
+        }
+        Target[] targets = workspace.targets;
+        if (count == 1) {
+            return checkNanos(targets[0].key, targets[0].policyLedger, nowNanos);
+        }
+        // Sort only active entries: insertion sort for common small compositions,
+        // library sort for unusually broad requests. Repeated targets debit once.
+        if (count <= 16) {
+            for (int i = 1; i < count; i++) {
+                Target target = targets[i];
+                int j = i;
+                while (j > 0 && TARGET_ORDER.compare(target, targets[j - 1]) < 0) {
+                    targets[j] = targets[j - 1];
+                    j--;
+                }
+                targets[j] = target;
+            }
+        } else {
+            Arrays.sort(targets, 0, count, TARGET_ORDER);
         }
         PermitLedger previous = null;
         for (int i = 0; i < count; i++) {
-            PermitLedger ledger = targets.get(i).ledger;
+            PermitLedger ledger = targets[i].ledger;
             if (ledger != previous) {
                 ledger.lock.lock();
                 previous = ledger;
@@ -129,65 +227,106 @@ public final class FluxGateLimiter {
         }
 
         EwmaTrafficEstimator.AdaptiveState state;
-        RateLimitOutcome outcome;
+        long retry = 0L;
         try {
             long effectiveNow = nowNanos;
             for (int i = 0; i < count; i++) {
-                effectiveNow = targets.get(i).ledger.effectiveNow(effectiveNow);
+                effectiveNow = targets[i].ledger.effectiveNow(effectiveNow);
             }
             state = estimator.recordLocalPermits(1L, effectiveNow);
-            long retry = 0L;
             var grant = allocation.snapshot(effectiveNow);
-            double share = grant.share();
             previous = null;
             double rate = 0d;
             double burst = 0d;
             for (int i = 0; i < count; i++) {
-                Target target = targets.get(i);
+                Target target = targets[i];
+                if (i > 0 && target.sameKey(targets[i - 1])) {
+                    continue;
+                }
                 if (target.ledger != previous) {
-                    rate = limitScaler.scale(target.policy.limitPerSecond(), share);
-                    burst = allocatedBurst(target.policy, share);
+                    LimitPolicy policy = target.policyLedger.policy;
+                    rate = grant.generation() == -1L ? target.policyLedger.staticRate
+                            : limitScaler.scale(policy.limitPerSecond(), grant.share());
+                    burst = grant.generation() == -1L ? target.policyLedger.staticBurst
+                            : allocatedBurst(policy, grant.share());
                     target.ledger.advance(effectiveNow, rate, grant.generation(),
-                            initialDebt(target.ledger, target.policy, grant, effectiveNow, rate));
+                            initialDebt(target.ledger, policy, grant, effectiveNow, rate));
                     previous = target.ledger;
                 }
-                target.prepared = target.ledger.prepare(target.key, rate, burst);
-                retry = Math.max(retry, target.prepared.retryNanos());
+                retry = Math.max(retry, target.ledger.prepare(target.key, rate, burst, target.probe));
             }
-            outcome = retry == 0 ? RateLimitOutcome.allow() : RateLimitOutcome.blocked(retry);
-            if (outcome.allowed()) {
+            if (retry == 0L) {
                 for (int i = 0; i < count; i++) {
-                    Target target = targets.get(i);
-                    target.ledger.commit(target.prepared);
+                    Target target = targets[i];
+                    if (i == 0 || !target.sameKey(targets[i - 1])) {
+                        target.ledger.commit(target.key, target.probe);
+                    }
                 }
             }
         } finally {
             previous = null;
             for (int i = count - 1; i >= 0; i--) {
-                PermitLedger ledger = targets.get(i).ledger;
+                PermitLedger ledger = targets[i].ledger;
                 if (ledger != previous) {
                     ledger.lock.unlock();
                     previous = ledger;
                 }
             }
         }
-        record(outcome, state);
-        return outcome;
+        record(retry, state);
+        return retry;
+    }
+
+    private static final Comparator<Target> TARGET_ORDER = Comparator
+            .comparing((Target t) -> t.policyLedger.policy.id())
+            .thenComparingInt(t -> t.stripe).thenComparingLong(t -> t.key);
+
+    private static final class Workspace {
+        private Target[] targets = createTargets(8);
+        private int count;
+        private boolean inUse;
+
+        private static Target[] createTargets(int capacity) {
+            Target[] result = new Target[capacity];
+            for (int i = 0; i < capacity; i++) {
+                result[i] = new Target();
+            }
+            return result;
+        }
+
+        void add(PolicyLedger policyLedger, long key) {
+            if (count == targets.length) {
+                int length = targets.length;
+                targets = Arrays.copyOf(targets, length * 2);
+                for (int i = length; i < targets.length; i++) {
+                    targets[i] = new Target();
+                }
+            }
+            Target target = targets[count++];
+            target.policyLedger = policyLedger;
+            target.stripe = policyLedger.stripe(key);
+            target.key = key;
+            target.ledger = policyLedger.shards[target.stripe];
+        }
+
+        void clear() {
+            for (int i = 0; i < count; i++) {
+                targets[i].policyLedger = null;
+                targets[i].ledger = null;
+            }
+            count = 0;
+            if (targets.length > 64) {
+                targets = createTargets(8);
+            }
+        }
     }
 
     private static final class Target {
-        private final LimitPolicy policy;
-        private final int stripe;
-        private final long key;
-        private final PermitLedger ledger;
-        private PermitLedger.Prepared prepared;
-
-        Target(LimitPolicy policy, int stripe, long key, PermitLedger ledger) {
-            this.policy = policy;
-            this.stripe = stripe;
-            this.key = key;
-            this.ledger = ledger;
-        }
+        private PolicyLedger policyLedger;
+        private int stripe;
+        private long key;
+        private PermitLedger ledger;
+        private final PermitLedger.Probe probe = new PermitLedger.Probe();
 
         boolean sameKey(Target other) {
             return ledger == other.ledger && key == other.key;
@@ -195,26 +334,33 @@ public final class FluxGateLimiter {
     }
 
     private PolicyLedger ledgerFor(LimitPolicy policy) {
-        LimitPolicy registered = policies.get(policy.id());
-        if (registered != null && !sameBudget(registered, policy)) {
-            throw new IllegalArgumentException("cannot change active budget without a new limiter");
-        }
         PolicyLedger existing = ledgers.get(policy.id());
         if (existing != null) {
+            if (existing.policy != policy && !sameBudget(existing.policy, policy)) {
+                throw new IllegalArgumentException("cannot change active budget without a new limiter");
+            }
             return existing;
         }
         synchronized (policies) {
             registerPolicy(policy);
             return ledgers.computeIfAbsent(policy.id(),
-                    id -> new PolicyLedger(capacity, depth, width, observationWindow));
+                    id -> new PolicyLedger(this, policy, capacity, depth, width, observationWindow));
         }
     }
 
     private static final class PolicyLedger {
 
         private final PermitLedger[] shards;
+        private final FluxGateLimiter owner;
+        private final LimitPolicy policy;
+        private final double staticRate;
+        private final double staticBurst;
 
-        PolicyLedger(int capacity, int depth, int width, Duration window) {
+        PolicyLedger(FluxGateLimiter owner, LimitPolicy policy, int capacity, int depth, int width, Duration window) {
+            this.owner = owner;
+            this.policy = policy;
+            staticRate = owner.limitScaler.scale(policy.limitPerSecond(), owner.allocation.ceiling());
+            staticBurst = allocatedBurst(policy, owner.allocation.ceiling());
             int count = Integer.highestOneBit(Math.min(64, Math.min(width, Math.max(1, capacity / 16))));
             shards = new PermitLedger[count];
             for (int i = 0; i < count; i++) {
@@ -308,15 +454,15 @@ public final class FluxGateLimiter {
         return estimator.observe(nowNanos);
     }
 
-    private void record(RateLimitOutcome outcome, EwmaTrafficEstimator.AdaptiveState state) {
+    private void record(long retry, EwmaTrafficEstimator.AdaptiveState state) {
         // The observer must not change an already committed admission decision.
-        if (outcome.allowed()) {
+        if (retry == 0L) {
             stats.onAllowed();
         } else {
             stats.onBlocked();
         }
         try {
-            if (outcome.allowed()) {
+            if (retry == 0L) {
                 metrics.recordAllowed();
             } else {
                 metrics.recordBlocked();

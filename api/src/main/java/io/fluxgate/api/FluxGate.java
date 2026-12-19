@@ -16,15 +16,18 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 public final class FluxGate {
 
     private final FluxGateLimiter limiter;
     private final CompiledPolicySet policySet;
-    private final KeyHasher hasher;
+    private final CompiledPolicySet.AdmissionPlan admissionPlan;
+    private final AtomicReferenceArray<CompiledPolicySet.AdmissionSession> sessions =
+            new AtomicReferenceArray<>(32);
 
     private FluxGate(Builder builder) {
-        this.hasher = new KeyHasher(builder.secret);
+        KeyHasher hasher = new KeyHasher(builder.secret);
         CompiledPolicySet compiled = builder.policySet;
         if (compiled == null) {
             if (builder.policyPath != null) {
@@ -50,24 +53,38 @@ public final class FluxGate {
             engineBuilder.withQuotaShare(builder.quotaShare);
         }
         this.limiter = engineBuilder.build();
+        this.admissionPlan = compiled.admissionPlan(limiter, hasher);
     }
 
     public RateLimitResult check(RequestContext ctx) {
-        Map<String, String> attributes = ctx.attributes();
-        PolicyContext context = new PolicyContext(
-                ctx.ip(),
-                ctx.route(),
-                attributes,
-                ctx.headers(),
-                ctx.geo(),
-                ctx.routeGroups());
-        List<CompiledPolicySet.PolicyBinding> bindings = policySet.bindingsWithHasher(context, hasher);
-        if (bindings.isEmpty()) {
-            return RateLimitResult.allowed();
+        long retry = checkNanos(ctx);
+        return retry == 0L ? RateLimitResult.allowed() : RateLimitResult.blocked(RetryAfter.ofNanos(retry));
+    }
+
+    /** Primitive result: zero means admitted, positive is retry delay. */
+    public long checkNanos(RequestContext ctx) {
+        // A gate-owned bounded pool avoids cross-gate ThreadLocal secret retention.
+        // Each borrowed session is exclusively owned until returned; saturation
+        // allocates an ephemeral session rather than serializing request admission.
+        int slot = (int) Thread.currentThread().getId() & (sessions.length() - 1);
+        var session = sessions.getAndSet(slot, null);
+        if (session == null) {
+            session = admissionPlan.newSession();
         }
-        var outcome = limiter.checkBindings(bindings, System.nanoTime());
-        return outcome.allowed() ? RateLimitResult.allowed()
-                : RateLimitResult.blocked(RetryAfter.ofNanos(outcome.retryAfterNanos()));
+        try {
+            return session.checkNanos(context(ctx), System.nanoTime());
+        } finally {
+            sessions.compareAndSet(slot, null, session);
+        }
+    }
+
+    /** For thread-confined request handlers: bypass pooling and reuse the same scratch. */
+    public CompiledPolicySet.AdmissionSession newAdmissionSession() {
+        return admissionPlan.newSession();
+    }
+
+    private static PolicyContext context(RequestContext ctx) {
+        return new PolicyContext(ctx.ip(), ctx.route(), ctx.attributes(), ctx.headers(), ctx.geo(), ctx.routeGroups());
     }
 
     public List<PolicyDecision> evaluatePolicies(RequestContext ctx) {

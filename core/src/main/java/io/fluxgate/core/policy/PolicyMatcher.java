@@ -14,7 +14,13 @@ public interface PolicyMatcher {
         return evaluate(context).matched();
     }
 
+    /** Compile independent scopes without building a KeyContext graph on every request. */
+    static PolicyMatcher scoped(java.util.function.Predicate<PolicyContext> predicate,
+                                java.util.List<KeyDimension> dimensions) {
+        return new ScopedPolicyMatcher(predicate, dimensions);
+    }
+
     static PolicyMatcher always() {
-        return ctx -> PolicyMatchResult.matched(KeyContext.empty());
+        return scoped(ctx -> true, java.util.List.of(KeyDimension.policy()));
     }
 }
