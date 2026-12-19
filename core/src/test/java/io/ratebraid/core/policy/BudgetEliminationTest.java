@@ -8,6 +8,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -43,6 +47,41 @@ class BudgetEliminationTest {
 
     private static PolicyContext context(String tier) {
         return new PolicyContext(null, "/reset/1", tier == null ? Map.of() : Map.of("tier", tier));
+    }
+
+    @Test
+    void collapsedChildSpendsExactlyOneBurstUnderContention() throws Exception {
+        for (var config : List.of(builder(), builder().withPinnedWaitSpins(0))) {
+            var plan = compile(PARTITION).optimizedAdmissionPlan(config.build(), HASHER);
+            assertEquals(Set.of("envelope"), plan.eliminatedPolicyIds());
+            var start = new CountDownLatch(1);
+            var pool = Executors.newFixedThreadPool(4);
+            var results = new java.util.ArrayList<Future<Integer>>();
+            try {
+                for (int i = 0; i < 4; i++) {
+                    results.add(pool.submit(() -> {
+                        var session = plan.newSession();
+                        var request = context("user");
+                        int admitted = 0;
+                        start.await();
+                        for (int j = 0; j < 1000; j++) {
+                            if (session.checkNanos(request, 0) == 0) {
+                                admitted++;
+                            }
+                        }
+                        return admitted;
+                    }));
+                }
+                start.countDown();
+                int total = 0;
+                for (var result : results) {
+                    total += result.get(10, TimeUnit.SECONDS);
+                }
+                assertEquals(8, total);
+            } finally {
+                pool.shutdownNow();
+            }
+        }
     }
 
     @Test

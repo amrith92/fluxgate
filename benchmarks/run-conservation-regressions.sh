@@ -3,8 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ./gradlew :core:trafficShapeExperiment :core:admissionLaneExperiment :core:localEscrowExperiment \
-  :core:conservationTrafficShapeExperiment :core:conservationAdmissionLaneExperiment :benchmarks:jmhJar
-python3 benchmarks/analysis/check_migration.py core/build/reports/local-escrow/migration.csv
+  :core:coalescedTrafficShapeExperiment :core:conservationTrafficShapeExperiment :core:conservationAdmissionLaneExperiment :benchmarks:jmhJar
+python3 benchmarks/analysis/check_migration.py core/build/reports/local-escrow/migration.csv \
+  core/build/reports/traffic-shapes/traffic-shapes.csv core/build/reports/conservation/coalesced.csv
 JAR=$(find benchmarks/build/libs -name '*-jmh.jar' -print -quit)
 test -n "$JAR"
 OUT=benchmarks/build/conservation
@@ -21,7 +22,11 @@ for engine in legacy fixed; do
 done
 run elided 1 avgt '.*AdmissionPathBenchmark\.boundLanes$' elided-single
 run elided 4 sample '.*AdmissionPathBenchmark\.boundLanes$' elided-contended
-for engine in legacy conservation; do
+run fixed 1 avgt '.*CompiledPlanBenchmark\.admit$' compiled-single
+run fixed 4 sample '.*CompiledPlanBenchmark\.admit$' compiled-contended
+run adaptive16 4 sample '.*EscrowAdmissionBenchmark\.(integrated|integratedMixed)$' adaptive16-escrow
+# The historical legacy rotation already uses adaptive-16, the legacy mixed benchmark uses 64.
+for engine in legacy conservation coalesced; do
   run "$engine" 1 sample '.*MigratingEscrowBenchmark\.rotating$' "$engine-rotation"
   run "$engine" 4 sample '.*EscrowAdmissionBenchmark\.(integrated|integratedMixed)$' "$engine-escrow"
 done
@@ -35,7 +40,8 @@ import sys
 out = pathlib.Path(sys.argv[1])
 expected = {"legacy-single": 4, "fixed-single": 4, "legacy-contended": 3, "fixed-contended": 3,
             "elided-single": 1, "elided-contended": 1, "legacy-escrow": 2, "conservation-escrow": 2,
-            "legacy-rotation": 4, "conservation-rotation": 4}
+            "legacy-rotation": 4, "conservation-rotation": 4, "coalesced-rotation": 4,
+            "adaptive16-escrow": 2, "coalesced-escrow": 2, "compiled-single": 3, "compiled-contended": 3}
 for name, count in expected.items():
     path = out / (name + ".json")
     rows = json.loads(path.read_text())

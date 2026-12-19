@@ -75,7 +75,8 @@ public final class RatebraidLimiter {
         leasedQuota = builder.leasedQuota;
         minimumEscrowBurst = builder.escrowWorkers * builder.minimumBurstPerWorker;
         escrow = builder.escrowWorkers == 0 ? null : new LocalPermitEscrow(builder.escrowWorkers,
-                builder.escrowReclaim, builder.adaptiveEscrow, builder.conservationEscrow, maxPolicies,
+                builder.escrowReclaim, builder.adaptiveEscrow, builder.conservationEscrow,
+                builder.coalescedEscrow, maxPolicies,
                 builder.escrowClock,
                 observationWindow.toNanos());
         builder.policies.forEach(this::registerPolicy);
@@ -143,7 +144,7 @@ public final class RatebraidLimiter {
                 now = escrow.now();
                 var grant = allocation.snapshot(now);
                 ensureEscrowGrant(policy, grant, now);
-                retry = escrow.prepareGlobal(policy.escrowIndex, now);
+                retry = escrow.prepareGlobal(policy.escrowIndex, now, false);
                 if (retry == 0) {
                     escrow.commitGlobal(worker, policy.escrowIndex, now);
                 }
@@ -577,7 +578,7 @@ public final class RatebraidLimiter {
             if (target.escrowIndex >= 0) {
                 if (global) {
                     ensureEscrowGrant(target.policyLedger, grant, now);
-                    retry = escrow.prepareGlobal(target.escrowIndex, now);
+                    retry = escrow.prepareGlobal(target.escrowIndex, now, count > 1);
                 } else if (escrow.current(target.escrowIndex, grant.generation())) {
                     retry = escrow.prepareLocal(worker, target.escrowIndex, now);
                 } else {
@@ -851,7 +852,8 @@ public final class RatebraidLimiter {
             escrowIndex = hasPinned && owner.escrow != null
                     && escrowBurst(policy, owner.allocation.ceiling()) >= owner.minimumEscrowBurst ? order : -1;
             pinned = hasPinned && escrowIndex < 0
-                    ? new PermitLedger(owner.observationWindow, owner.pinnedWaitSpins, owner.conservationLedger) : null;
+                    ? new PermitLedger(owner.observationWindow, owner.pinnedWaitSpins,
+                            owner.conservationLedger, closedChild) : null;
             staticRate = owner.limitScaler.scale(policy.limitPerSecond(), owner.allocation.ceiling());
             staticBurst = allocatedBurst(policy, owner.allocation.ceiling());
             fixedStatic = owner.conservationLedger
@@ -1201,11 +1203,12 @@ public final class RatebraidLimiter {
         private int maxPolicies = 32;
         private int sketchDepth = 4;
         private int sketchWidth = 1 << 16;
-        private int pinnedWaitSpins;
+        private int pinnedWaitSpins = -1; // No explicit wait policy.
         private int escrowWorkers;
         private long escrowReclaim;
         private boolean adaptiveEscrow;
         private boolean conservationEscrow;
+        private boolean coalescedEscrow;
         private boolean conservationLedger;
         private long minimumBurstPerWorker = 8;
         private LongSupplier escrowClock = System::nanoTime;
@@ -1222,8 +1225,10 @@ public final class RatebraidLimiter {
 
         /**
          * Optional bounded spin before blocking on a pinned single-budget check.
-         * Default zero favors throughput; tune against tail latency and CPU on the
-         * actual deployment. No spin can cause denial, and single-core JVMs skip it.
+         * Ordinary single checks default to blocking. A fenced child left by
+         * parent elimination retains the composite wait policy. An explicit
+         * value (including zero) overrides either default on single checks.
+         * No spin can cause denial, and single-core JVMs skip it.
          */
         public Builder withPinnedWaitSpins(int spins) {
             if (spins < 0 || spins > 1024) {
@@ -1236,6 +1241,13 @@ public final class RatebraidLimiter {
         /** Opt in to integer nano-permit accounting. Leased generations start empty. */
         public Builder withConservationLedger() {
             conservationLedger = true;
+            return this;
+        }
+
+        /** Experimental adaptive-16 with sibling transfers. Preserves the configured scalar ledger. */
+        public Builder withCoalescedEscrow(int workers) {
+            withLocalEscrow(workers, 16, true, 8);
+            coalescedEscrow = true;
             return this;
         }
 
@@ -1268,6 +1280,7 @@ public final class RatebraidLimiter {
             escrowReclaim = reclaimTokens;
             adaptiveEscrow = adaptive;
             conservationEscrow = false;
+            coalescedEscrow = false;
             this.minimumBurstPerWorker = minimumBurstPerWorker;
             return this;
         }

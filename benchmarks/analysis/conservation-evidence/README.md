@@ -54,3 +54,10 @@ See [the definitions and proof scope](../../../docs/SYNCHRONIZATION.md).
 The last five fields track the conservation sample budget. They are zero
 placeholders for adaptive-16 because its controller has different rules.
 Older traffic, lane and JMH evidence above predates exact fractional anchors.
+
+The expanded matrices retain every prior row and add coalesced adaptive-16.
+The checker also requires `replay.csv`, the nine-mode six-shape suite.
+The sample-budget fields are placeholders for both adaptive variants.
+The earlier `escrow.csv` remains a historical eight-mode snapshot.
+The longer [investigation](../../../docs/CONSERVATION_REFINEMENT.md#tail-latency-after-parent-elimination)
+uses a separate compiled benchmark that isolates the single-child lock policy.

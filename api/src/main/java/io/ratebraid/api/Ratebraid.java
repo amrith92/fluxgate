@@ -56,10 +56,15 @@ public final class Ratebraid {
         } else {
             engineBuilder.withQuotaShare(builder.quotaShare);
         }
+        if (builder.pinnedWaitSpins >= 0) {
+            engineBuilder.withPinnedWaitSpins(builder.pinnedWaitSpins);
+        }
         if (builder.conservationLedger) {
             engineBuilder.withConservationLedger();
         }
-        if (builder.conservationEscrow) {
+        if (builder.coalescedEscrow) {
+            engineBuilder.withCoalescedEscrow(builder.escrowWorkers);
+        } else if (builder.conservationEscrow) {
             engineBuilder.withConservationEscrow(builder.escrowWorkers);
         } else if (builder.escrowWorkers > 0) {
             engineBuilder.withLocalEscrow(builder.escrowWorkers, builder.escrowReclaim, builder.adaptiveEscrow,
@@ -170,6 +175,8 @@ public final class Ratebraid {
         private boolean conservationLedger;
         private boolean eliminateBudgets;
         private boolean conservationEscrow;
+        private boolean coalescedEscrow;
+        private int pinnedWaitSpins = -1;
         private long minimumBurstPerWorker = 8;
         private int maxPolicies = 32;
 
@@ -262,6 +269,22 @@ public final class Ratebraid {
             return this;
         }
 
+        /** Override single-budget lock spins, including collapsed plans. Zero selects blocking. */
+        public Builder withPinnedWaitSpins(int spins) {
+            if (spins < 0 || spins > 1024) {
+                throw new IllegalArgumentException("pinned wait spins must be between 0 and 1024");
+            }
+            pinnedWaitSpins = spins;
+            return this;
+        }
+
+        /** Experimental adaptive-16 with sibling transfers. Preserves the configured scalar ledger. */
+        public Builder withCoalescedEscrow(int workers) {
+            withLocalEscrow(workers, 16, true, 8);
+            coalescedEscrow = true;
+            return this;
+        }
+
         /** Experimental count-triggered, one-permit-reserve local escrow. */
         public Builder withConservationEscrow(int workers) {
             withLocalEscrow(workers, 0, true, 8);
@@ -284,6 +307,7 @@ public final class Ratebraid {
             escrowReclaim = reclaimTokens;
             adaptiveEscrow = adaptive;
             conservationEscrow = false;
+            coalescedEscrow = false;
             this.minimumBurstPerWorker = minimumBurstPerWorker;
             return this;
         }

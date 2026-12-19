@@ -63,6 +63,8 @@ public final class LocalPermitEscrow {
     private final long reclaimLimit;
     private final boolean adaptive;
     private final boolean conservation;
+    // Scratch protected by all worker locks, valid only between prepare and commit.
+    private final Shard[] richest;
     private final AtomicLongArray emptyUntil;
     private final LongSupplier clock;
     private final long observationNanos;
@@ -88,7 +90,13 @@ public final class LocalPermitEscrow {
 
     LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
                       List<Budget> budgets, LongSupplier clock) {
-        this(workerCount, reclaimTokens, adaptive, conservation, definitions(budgets), clock, ONE, budgets.size());
+        this(workerCount, reclaimTokens, adaptive, conservation, false, budgets, clock);
+    }
+
+    LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
+                      boolean coalesced, List<Budget> budgets, LongSupplier clock) {
+        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, definitions(budgets),
+                clock, ONE, budgets.size());
         long now = clock.getAsLong();
         for (Budget budget : budgets) {
             configure(indexes.get(budget.id()), budget.permitsPerSecond() * ONE,
@@ -97,13 +105,14 @@ public final class LocalPermitEscrow {
     }
 
     /** Internal pool: slots assigned to immutable pinned policy ledger ranks. */
-    LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation, int capacity,
-                      LongSupplier clock, long observationNanos) {
-        this(workerCount, reclaimTokens, adaptive, conservation, Map.of(), clock, observationNanos, capacity);
+    LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
+                      boolean coalesced, int capacity, LongSupplier clock, long observationNanos) {
+        this(workerCount, reclaimTokens, adaptive, conservation, coalesced, Map.of(),
+                clock, observationNanos, capacity);
     }
 
     private LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
-                              Map<String, Integer> indexes,
+                              boolean coalesced, Map<String, Integer> indexes,
                               LongSupplier clock, long observationNanos, int capacity) {
         if (workerCount < 1 || workerCount > MAX_SHARDS || reclaimTokens < 0 || reclaimTokens > ONE
                 || capacity < 1 || capacity > MAX_BUDGETS || observationNanos <= 0) {
@@ -113,6 +122,7 @@ public final class LocalPermitEscrow {
         this.indexes = indexes;
         this.adaptive = adaptive;
         this.conservation = conservation;
+        richest = coalesced ? new Shard[capacity] : null;
         this.observationNanos = observationNanos;
         reclaimLimit = reclaimTokens * ONE;
         rates = new long[capacity];
@@ -274,7 +284,7 @@ public final class LocalPermitEscrow {
             try {
                 long now = clock.getAsLong();
                 for (int b : selected) {
-                    long retry = prepareGlobal(b, now);
+                    long retry = prepareGlobal(b, now, selected.length > 1);
                     if (retry > 0) {
                         record(index, true, retry, false);
                         return false;
@@ -309,14 +319,21 @@ public final class LocalPermitEscrow {
         return remaining > 0 ? remaining : NEED_GLOBAL;
     }
 
-    long prepareGlobal(int budget, long now) {
+    long prepareGlobal(int budget, long now, boolean composite) {
         if (rates[budget] == 0) {
             return Long.MAX_VALUE;
         }
         long total = 0;
+        Shard best = null;
         for (Shard shard : shards) {
             refill(shard, budget, now);
             total += shard.credit[budget];
+            if (richest != null && composite && (best == null || shard.credit[budget] > best.credit[budget])) {
+                best = shard;
+            }
+        }
+        if (richest != null) {
+            richest[budget] = best;
         }
         if (total >= ONE) {
             return 0;
@@ -370,8 +387,31 @@ public final class LocalPermitEscrow {
             local.credit[budget] += moved;
             local.transferred = saturatingAdd(local.transferred, moved);
         }
+        if (richest != null && missing == 0) {
+            topUpSibling(local, richest[budget], budget);
+        }
         if (!conservation && adaptive && missing != 0 && now - lastRebalance[budget] >= REBALANCE_NANOS) {
             rebalance(worker, budget, now);
+        }
+    }
+
+    // Another budget already paid for this all-worker pass. On a successful
+    // composition, move existing credit only. Keep at least half of the donor's
+    // capacity (and one permit), and avoid transfers smaller than one permit.
+    private void topUpSibling(Shard local, Shard donor, int b) {
+        if (donor == null || donor == local) {
+            return;
+        }
+        long reserve = Math.max(ONE, donor.cap[b] - donor.cap[b] / 2);
+        long limit = Math.min(reclaimLimit, local.cap[b] - local.credit[b]);
+        long move = Math.min(limit, donor.credit[b] - reserve);
+        if (move >= ONE) {
+            donor.credit[b] -= move;
+            local.credit[b] += move;
+            if (local.credit[b] == local.cap[b]) {
+                local.remainder[b] = 0;
+            }
+            local.transferred = saturatingAdd(local.transferred, move);
         }
     }
 

@@ -122,6 +122,10 @@ final class SynchronizationAudit {
                 ideal[i] = y;
             }
         }
+        if (global && allowed) {
+            verifyDebit(after, 0, clock.now);
+            verifyDebit(after, lane, clock.now);
+        }
         require(!global || witness, "global pass without a deficit witness");
         shortOffers += gap ? 1 : 0;
         slow = stats.slowAllowed();
@@ -137,6 +141,24 @@ final class SynchronizationAudit {
             require(stats.rebalances() == changes, "ownership change accounting");
         }
         before = after;
+    }
+
+    // Reconstruct all settled balances independently of the transfer counters.
+    private void verifyDebit(LocalPermitEscrow.Balance[] after, int budget, long now) {
+        long settled = 0, remaining = 0, capacity = 0, rate = 0, nextCapacity = 0, nextRate = 0;
+        for (int i = budget; i < before.length; i += budgets) {
+            var old = before[i];
+            var next = after[i];
+            long refill = FixedPointQuota.earned(now - old.last(), old.rate(), old.remainder(), old.cap());
+            settled += Math.min(old.cap(), old.credit() + refill);
+            remaining += next.credit();
+            capacity += old.cap();
+            nextCapacity += next.cap();
+            rate += old.rate();
+            nextRate += next.rate();
+        }
+        require(capacity == nextCapacity && rate == nextRate, "ownership totals changed");
+        require(remaining + (capacity == 0 ? 0 : ONE) == settled, "global debit or transfer mismatch");
     }
 
     // Recover the controller transition from the sample vectors. A reset

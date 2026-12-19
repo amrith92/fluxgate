@@ -255,6 +255,17 @@ theorem transferFits {receiver amount cap : Nat}
     (h : amount ≤ cap - receiver) (hc : receiver ≤ cap) :
     receiver + amount ≤ cap := by omega
 
+/-- A sibling top-up follows the mandatory debit. Natural subtraction
+truncates negative headroom to zero, which fails the positive transfer guard. -/
+theorem siblingTopUp {unit limit donor receiver dcap rcap amount : Nat}
+    (hu : 0 < unit) (hc : receiver ≤ rcap) (hd : donor ≤ dcap)
+    (hm : amount = min (min limit (rcap - receiver)) (donor - max unit (dcap - dcap / 2)))
+    (ht : unit ≤ amount) :
+    (donor - amount) + (receiver + amount) = donor + receiver ∧
+    receiver + amount ≤ rcap ∧ amount ≤ limit ∧
+    unit ≤ donor - amount ∧ dcap ≤ 2 * (donor - amount) ∧ donor - amount ≤ dcap := by
+  omega
+
 theorem capShrinkConservation (credit cap : Nat) :
     min credit cap + (credit - min credit cap) = credit := by
   have h := Nat.min_le_left credit cap
@@ -462,6 +473,7 @@ theorem compiledEnvelope (charges caps rates : List Nat) (cap rate dt : Nat)
 #print axioms parentCanAdmitRight
 #print axioms transferConservation
 #print axioms transferFits
+#print axioms siblingTopUp
 #print axioms capShrinkConservation
 #print axioms sufficientHeadroom
 #print axioms reserveAllocation

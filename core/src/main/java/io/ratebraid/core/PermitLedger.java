@@ -71,10 +71,13 @@ final class PermitLedger {
     }
 
     /** A construction-time, non-evictable aggregate key. No sketch or hot-cache state. */
-    PermitLedger(Duration observationWindow, int spins, boolean fixed) {
+    PermitLedger(Duration observationWindow, int spins, boolean fixed, boolean closedChild) {
         this.fixed = fixed;
         pinned = true;
-        pinnedSpins = MULTICORE ? spins : 0;
+        // A compiled composition can collapse to one hot child. Retain
+        // the first-lock wait policy without retaining the parent's lock.
+        int defaultSpins = closedChild ? COMPOSITE_SPINS : 0;
+        pinnedSpins = MULTICORE && spins >= 0 ? spins : defaultSpins;
         observationNanos = observationWindow.toNanos();
         width = 0;
         widthMask = -1;

@@ -33,9 +33,11 @@ public class MigratingEscrowBenchmark {
         owner = 0;
         remaining = requestsPerOwner;
         var builder = RatebraidLimiter.builder().withEscrowClock(() -> now);
-        limiter = "conservation".equals(System.getProperty("ratebraid.benchmark.engine"))
-                ? builder.withConservationEscrow(4).build()
-                : builder.withLocalEscrow(4, 16, true).build();
+        limiter = switch (System.getProperty("ratebraid.benchmark.engine", "legacy")) {
+            case "conservation" -> builder.withConservationEscrow(4).build();
+            case "coalesced" -> builder.withCoalescedEscrow(4).build();
+            default -> builder.withLocalEscrow(4, 16, true).build();
+        };
         root = limiter.bindPinned(new LimitPolicy("root", 400, 80, 60), 1);
         lane = limiter.bindPinned(new LimitPolicy("lane", 300, 60, 60), 1);
         for (int i = 0; i < batches.length; i++) {

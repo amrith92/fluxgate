@@ -20,6 +20,49 @@ also had a different result. It measured 4.94 µs lane p99 with elision versus
 The integrated JMH workloads have ample capacity and seldom need to reclaim,
 so they cannot establish controller responsiveness.
 
+## Tail latency after parent elimination
+
+When two pinned targets collapse to one, the admission session takes the
+single-budget path. It used to go straight to a blocking lock while a physical
+composition spun briefly on its first lock. The closed child now uses the
+same bounded wait (up to 256 spin hints on a multicore JVM) before blocking.
+Ordinary single checks retain their previous default. Both builders accept
+`withPinnedWaitSpins(0)` to restore blocking single checks. No lock is
+removed from the surviving debit and contention alone never rejects a request.
+
+`CompiledPlanBenchmark` compiles the same YAML in three modes. Physical keeps
+the parent. Blocking explicitly sets zero spins on the reduced plan to
+isolate the old wait policy. Elided uses the new default. All use the exact
+ledger, three reusable class contexts plus fallback, independent sessions
+and ample quota. The setup verifies the eliminated ID. For the local runs,
+JMH 1.37 on JDK 21 used three forks, 2 × 1 s warmup and 3 × 1 s measurement
+per case in each order, with a 256 MiB heap. All measured requests succeeded.
+
+| Metric, forward / reverse order | Physical | Blocking | Elided |
+|---|---:|---:|---:|
+| 1 thread mean, ns | 287 / 262 | 186 / 181 | 200 / 185 |
+| 4 threads p50, ns | 932 / 811 | 270 / 241 | 361 / 330 |
+| 4 threads p99, µs | 17.06 / 9.71 | 33.02 / 27.07 | 2.63 / 1.33 |
+| 4 threads p99.9, µs | 134.65 / 156.81 | 117.38 / 123.00 | 54.96 / 59.30 |
+
+The fix traded some median and single-thread cost versus blocking for a
+shorter tail. A separate unpaced four-worker probe saw median JVM waited
+counts fall from 37,430 to 88 per two million offers. This counter is a proxy
+for waiting. At a paced 250k/s, median service p99 rose from 691 to 772 ns.
+At 750k/s it fell from 622 to 571 ns, but delay measured from scheduled
+arrival was noisy and sometimes worse. Benchmark actual CPU quotas and arrival
+rates before enabling elision. The mixed keyed `boundLanes` benchmark keeps
+multiple locks and exercises a different path. Its historical variation below
+cannot be attributed to the single-target fix.
+
+Use `bash benchmarks/run-conservation-regressions.sh` for the CI smoke run.
+For the longer test run the JMH jar with `CompiledPlanBenchmark.admit -t 4
+-bm sample -tu ns -f 3 -wi 2 -i 3 -w 1s -r 1s -p mode=physical,blocking,elided
+-jvmArgsAppend "-Xms256m -Xmx256m"`. Reverse the parameter order and repeat
+with `-t 1 -bm avgt` for single-thread means. Timing is observational.
+The regression gates check successful admissions and the paired migration
+work and goodput counters described in [the study](SYNCHRONIZATION.md).
+
 ## Fixed-point admission
 
 `RatebraidLimiter.builder().withConservationLedger()` (also on the API facade)

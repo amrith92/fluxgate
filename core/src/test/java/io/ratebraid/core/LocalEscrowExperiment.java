@@ -13,6 +13,9 @@ import java.util.Random;
 public final class LocalEscrowExperiment {
     private final int workers;
     private final int periodMs;
+    private static final int COALESCED = 3016;
+    private static final boolean HOLDOUT = Boolean.getBoolean("ratebraid.holdout");
+    private static final long[] EXTRA_SEEDS = {701, 1301, 1901, 2501, 3101, 3701, 4301, 4901, 5501, 6101};
     private static final int DURATION_MS = 20_000;
     private static final int[] RECLAIM = {0, 4, 16, 1000, 1016};
     private static final List<LocalPermitEscrow.Budget> BUDGETS = List.of(
@@ -82,7 +85,7 @@ public final class LocalEscrowExperiment {
                 b.id(), b.permitsPerSecond() / workers, b.burst() / workers)).toList();
         for (int i = 0; i < pools.length; i++) {
             pools[i] = new LocalPermitEscrow(mode < 0 ? 1 : workers, Math.max(mode % 1000, 0),
-                    mode >= 1000, mode == 2000, mode == -2 ? localDefs : BUDGETS, clock);
+                    mode >= 1000, mode == 2000, mode == COALESCED, mode == -2 ? localDefs : BUDGETS, clock);
         }
         var eligible = new LocalPermitEscrow.Composition[pools.length];
         var open = new LocalPermitEscrow.Composition[pools.length];
@@ -111,8 +114,11 @@ public final class LocalEscrowExperiment {
     private Driver integrated(SynchronizationAudit.Clock clock, int mode) {
         var builder = RatebraidLimiter.builder().withEmptyStart(true).withEscrowClock(clock)
                 .withMaxPolicies(BUDGETS.size()).withPolicies(List.of());
-        var gate = mode == 2000 ? builder.withConservationEscrow(workers).build()
-                : builder.withLocalEscrow(workers, 16, true).build();
+        var gate = switch (mode) {
+            case 2000 -> builder.withConservationEscrow(workers).build();
+            case COALESCED -> builder.withCoalescedEscrow(workers).build();
+            default -> builder.withLocalEscrow(workers, 16, true).build();
+        };
         var budgets = new RatebraidLimiter.Budget[BUDGETS.size()];
         for (int i = 0; i < budgets.length; i++) {
             var b = BUDGETS.get(i);
@@ -211,6 +217,7 @@ public final class LocalEscrowExperiment {
         LocalPermitEscrowHarness.require(fast + slow == legitAdmitted + abuseAdmitted, "admission counters");
         LocalPermitEscrowHarness.require(fast + slow + denied == trace.size(), "offered counters");
         String label = mode == -1 ? "shared" : mode == -2 ? "fixed"
+                : mode == COALESCED ? "coalesced"
                 : mode == 2000 ? "conservation" : mode >= 1000 ? "adaptive-" + mode % 1000 : "escrow-" + mode;
         out.printf("%s,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%s%n",
                 shape, seed, label, legit, legitAdmitted, protectedOffered, protectedAdmitted,
@@ -232,12 +239,15 @@ public final class LocalEscrowExperiment {
     private static void migrationMatrix(String path, String columns, boolean integrated) throws Exception {
         try (var out = new PrintWriter(path)) {
             out.println("workers,period_ms," + columns + SynchronizationAudit.HEADER);
+            int[] periods = HOLDOUT ? new int[]{25, 100, 500, 1000, 5000} : new int[]{50, 250, 2500, 10000};
+            long[] seeds = HOLDOUT ? EXTRA_SEEDS : new long[]{104729, 130363, 155921, 180749, 205019};
+            int[] modes = HOLDOUT ? new int[]{1016, COALESCED} : new int[]{1016, 2000, COALESCED};
             for (int n : new int[]{2, 4, 8}) {
-                for (int period : new int[]{50, 250, 2500, 10000}) {
+                for (int period : periods) {
                     var experiment = new LocalEscrowExperiment(n, period);
-                    for (long seed : new long[]{104729, 130363, 155921, 180749, 205019}) {
+                    for (long seed : seeds) {
                         var trace = experiment.trace(Shape.MIGRATING, seed);
-                        for (int mode : new int[]{1016, 2000}) {
+                        for (int mode : modes) {
                             out.printf("%d,%d,", n, period);
                             experiment.replay(out, Shape.MIGRATING, seed, trace, mode, true, integrated);
                         }
@@ -252,8 +262,9 @@ public final class LocalEscrowExperiment {
         try (var out = new PrintWriter(path)) {
             out.println(columns);
             long offered = 0;
+            long[] seeds = HOLDOUT ? EXTRA_SEEDS : new long[]{93217, 17971, 41729};
             for (Shape shape : Shape.values()) {
-                for (long seed : new long[]{93217, 17971, 41729}) {
+                for (long seed : seeds) {
                     var trace = trace(shape, seed);
                     replay(out, shape, seed, trace, -1, false, false);
                     replay(out, shape, seed, trace, -2, false, false);
@@ -261,12 +272,13 @@ public final class LocalEscrowExperiment {
                         replay(out, shape, seed, trace, chunk, false, false);
                     }
                     replay(out, shape, seed, trace, 2000, false, false);
-                    offered += trace.size() * (3 + RECLAIM.length);
+                    replay(out, shape, seed, trace, COALESCED, false, false);
+                    offered += trace.size() * (4 + RECLAIM.length);
                 }
             }
             LocalPermitEscrowHarness.require(!out.checkError(), "escrow report write failed");
             System.out.printf("Local escrow replay: %,d events, %d trials, zero unsafe admissions%n", offered,
-                    Shape.values().length * 3 * (3 + RECLAIM.length));
+                    Shape.values().length * seeds.length * (4 + RECLAIM.length));
         }
     }
 }

@@ -54,9 +54,13 @@ public class EscrowAdmissionBenchmark {
         pinned = RatebraidLimiter.builder().build();
         pinnedFirst = pinned.bindPinned(new LimitPolicy("a", RATE, BURST, 60), 1L);
         pinnedSecond = pinned.bindPinned(new LimitPolicy("b", RATE, BURST, 60), 2L);
-        integrated = "conservation".equals(System.getProperty("ratebraid.benchmark.engine"))
-                ? RatebraidLimiter.builder().withConservationEscrow(count).build()
-                : RatebraidLimiter.builder().withLocalEscrow(count, 64, true).build();
+        var builder = RatebraidLimiter.builder();
+        integrated = switch (System.getProperty("ratebraid.benchmark.engine", "legacy")) {
+            case "conservation" -> builder.withConservationEscrow(count).build();
+            case "coalesced" -> builder.withCoalescedEscrow(count).build();
+            case "adaptive16" -> builder.withLocalEscrow(count, 16, true).build();
+            default -> builder.withLocalEscrow(count, 64, true).build();
+        };
         integratedFirst = integrated.bindPinned(new LimitPolicy("a", RATE, BURST, 60), 1L);
         integratedSecond = integrated.bindPinned(new LimitPolicy("b", RATE, BURST, 60), 2L);
         integratedKeyed = integrated.bind(new LimitPolicy("keyed", RATE, BURST, 60));

@@ -172,6 +172,17 @@ class RatebraidBuilderTest {
         assertThat(Ratebraid.builder().build().limiter().localEscrowEnabled()).isFalse();
     }
 
+    @Test
+    void coalescedEscrowBindsWorkerSessionsAndKeepsPhysicalBudgets() {
+        var policy = new LimitPolicy("aggregate", 1_000_000_000, 100, 60);
+        var gate = Ratebraid.builder().withPolicies(List.of(policy)).withBudgetElimination()
+                .withCoalescedEscrow(4).build();
+        assertThat(gate.limiter().localEscrowEnabled()).isTrue();
+        assertThat(gate.eliminatedPolicyIds()).isEmpty();
+        assertThat(gate.newAdmissionSession(3).checkNanos(new PolicyContext(null, "/", Map.of()), 0)).isZero();
+        assertThrows(IllegalArgumentException.class, () -> gate.newAdmissionSession(4));
+    }
+
     private record SimpleContext(String ip, String route) implements Ratebraid.RequestContext {
     }
 }

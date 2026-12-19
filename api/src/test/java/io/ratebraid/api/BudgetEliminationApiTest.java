@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BudgetEliminationApiTest {
@@ -24,7 +25,9 @@ class BudgetEliminationApiTest {
 
     @Test
     void facadePreservesLogicalPoliciesAndUsesOnlyConfiguredIds() {
-        var gate = builder().withBudgetElimination().build();
+        assertThrows(IllegalArgumentException.class, () -> builder().withPinnedWaitSpins(-1));
+        assertThrows(IllegalArgumentException.class, () -> builder().withPinnedWaitSpins(1025));
+        var gate = builder().withBudgetElimination().withPinnedWaitSpins(0).build();
         assertEquals(Set.of("default"), gate.eliminatedPolicyIds());
         assertEquals(1, gate.limiter().policies().size());
         assertEquals(2, gate.evaluatePolicies(new Ratebraid.RequestContext() {

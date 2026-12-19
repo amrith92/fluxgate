@@ -115,11 +115,66 @@ allocation, compared with 5,701 changes for adaptive-16. Keep the controller
 experimental. Neither a small update count nor a proven upper bound implies
 a latency advantage.
 
+## Coalescing sibling transfers
+
+`withCoalescedEscrow(workers)` on either builder opts into adaptive-16
+with one change. When a budget forces a global pass, the existing refill
+loop remembers the shard with the most settled credit for each budget.
+Only after the entire composition passes, a selected sibling that paid
+locally can receive surplus from that shard. Skip self, missing donors,
+and transfers below one permit. A donor keeps at least one permit and
+half its capacity rounded up. Transfer at most 16 permits and never exceed
+receiver headroom. Clear the receiver's fractional residue at saturation.
+The operation uses the locks already held, one scratch reference per budget
+and no additional traversal. It incurs comparisons during settlement and
+can increase transfers. The configured scalar ledger is unchanged.
+
+Lean's `siblingTopUp` checks the guarded integer move after the mandatory
+debit, including conservation, bounds and donor reserve. The same pass and
+lock bounds apply. Peer withdrawals appear in cuts and drains. The separate
+observation bound for the exchange controller does not apply to adaptive-16
+or coalescing. On successful global passes the driver reconstructs settled
+balances, checks one permit charged per selected escrow budget and verifies
+total cap and rate before and after each commit.
+
+| Matrix | Adaptive-16 passes | Coalesced passes / bound | Adaptive-16 locks | Coalesced locks / bound |
+|---|---:|---:|---:|---:|
+| Standalone | 13,841 | 11,955 / 25,906 | 396,562 | 383,342 / 475,704 |
+| Integrated | 6,490 | 6,150 / 12,388 | 341,390 | 340,062 / 376,572 |
+
+Passes include denied attempts. Each path admitted 301,584 of 301,656
+offers with both policies. All four period totals improved, with the
+largest integrated saving at 250 ms (2,851 to 2,584). The integrated
+5.24% pass reduction saved 0.39% of worker locks because every offer
+still takes a local lock. Credit moved rose about 1% there. On the six
+original shapes, slow admissions fell only from 7,388 to 7,379 while
+credit moved grew 17%. Both admitted 88,733 legitimate and 8,821 abusive
+offers. More aggressive donor policies lost legitimate admissions in
+overload testing and were excluded.
+
+For additional seeds use `./gradlew :core:localEscrowExperiment -PescrowHoldout`.
+The separate `local-escrow-holdout` directory covers 10 seeds, 2/4/8 workers
+and periods of 25, 100, 500, 1,000 and 5,000 ms. On 150 paired traces per
+path both policies admitted 752,235 legitimate offers. Global attempts fell
+from 35,004 to 31,424 standalone and 15,606 to 14,563 integrated. At 5 s
+the integrated total **rose from 565 to 567**. No protected or open class
+lost admissions on any paired migration trace or any of the 60 additional
+shape pairs. These are empirical comparisons. Conservation alone gives
+no guarantee that moving credit improves future goodput.
+
+The full traffic suite has one aggregate per admission alongside keyed
+budgets. This controls for side effects outside sibling transfers. With the
+scalar ledger held fixed, all 522 admission counts matched in each of two
+comparisons (35,337,600 offers per run, zero unsafe). The two escrow entry
+paths together admitted 880,052 legitimate offers with the original ledger
+and 880,016 with the exact ledger under either controller. Changing both
+settings at once obscures this difference. Keep coalescing experimental.
+
 ## Reproduction and limits
 
 Run `./gradlew :core:localEscrowExperiment` followed by
 `python3 benchmarks/analysis/check_migration.py core/build/reports/local-escrow/migration.csv`.
-The script checks both CSVs, their class counters, derived work totals,
+The script checks both migration CSVs and replay.csv, paired class counters, derived work totals,
 nonvacuous bounds and coverage. Run `cd formal/lean && lake build --wfail`
 to check the proofs. CI also audits kernel dependencies. The
 [raw CSVs](https://github.com/amrith92/ratebraid/tree/research/conservation-java/benchmarks/analysis/conservation-evidence)
