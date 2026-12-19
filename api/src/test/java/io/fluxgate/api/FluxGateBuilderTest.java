@@ -3,6 +3,7 @@ package io.fluxgate.api;
 import io.fluxgate.core.adaptive.StaticQuotaPlan;
 import io.fluxgate.core.policy.CompiledPolicySet;
 import io.fluxgate.core.policy.LimitPolicy;
+import io.fluxgate.core.policy.PolicyContext;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
@@ -110,6 +111,45 @@ class FluxGateBuilderTest {
         var local = FluxGate.builder().withLeasedQuotaShare(1d).withQuotaShare(1d).build();
         assertThat(local.check(ctx).isAllowed()).isTrue();
         assertThrows(IllegalArgumentException.class, () -> FluxGate.builder().withSecret(""));
+    }
+
+    @Test
+    void primitiveAndReusableSessionShareTheSameLedger() {
+        var gate = FluxGate.builder().withPolicies(List.of(new LimitPolicy("shared", 1, 2, 60)))
+                .withSecret("test").build();
+        var session = gate.newAdmissionSession();
+        var context = new PolicyContext("192.0.2.1", "/", Map.of());
+        long now = System.nanoTime();
+        assertThat(session.checkNanos(context, now)).isZero();
+        assertThat(gate.checkNanos(new SimpleContext("192.0.2.1", "/"))).isZero();
+        assertThat(session.checkNanos(context, System.nanoTime())).isPositive();
+    }
+
+    @Test
+    void compiledYamlPartitionKeepsIsolatedCapacity() {
+        String yaml = """
+                policies:
+                  - id: reset
+                    limitPerSecond: 1
+                    burst: 10
+                    match: {route: '/reset/**'}
+                    partition:
+                      attribute: classification
+                      shares: {trusted: 0.8, unknown: 0.2}
+                      fallback: unknown
+                """;
+        var gate = FluxGate.builder().withConfig(new ByteArrayInputStream(yaml.getBytes()))
+                .withSecret("test").build();
+        var session = gate.newAdmissionSession();
+        var attacker = new PolicyContext("192.0.2.1", "/reset/a", Map.of());
+        var trusted = new PolicyContext("192.0.2.2", "/reset/b", Map.of("classification", "trusted"));
+        assertThat(session.checkNanos(attacker, 0)).isZero();
+        assertThat(session.checkNanos(attacker, 0)).isZero();
+        assertThat(session.checkNanos(attacker, 0)).isPositive();
+        for (int i = 0; i < 8; i++) {
+            assertThat(session.checkNanos(trusted, 0)).isZero();
+        }
+        assertThat(session.checkNanos(trusted, 0)).isPositive();
     }
 
     private record SimpleContext(String ip, String route) implements FluxGate.RequestContext {

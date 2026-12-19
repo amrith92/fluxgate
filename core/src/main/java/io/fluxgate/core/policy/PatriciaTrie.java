@@ -42,6 +42,20 @@ final class PatriciaTrie {
         if (!frozen) {
             throw new IllegalStateException("Trie must be frozen before lookups");
         }
+        if (ip == null || ip.indexOf(':') < 0) {
+            long bits = ipv4Bits(ip);
+            if (bits < 0) {
+                return false;
+            }
+            Node node = ipv4;
+            for (int i = 31; node != null && i >= 0; i--) {
+                if (node.terminal) {
+                    return true;
+                }
+                node = node.children[(int) (bits >>> i) & 1];
+            }
+            return node != null && node.terminal;
+        }
         final byte[] address;
         try {
             address = parse(ip);
@@ -62,10 +76,11 @@ final class PatriciaTrie {
         if (ip == null) {
             return null;
         }
+        if (ip.indexOf(':') < 0) {
+            return ipv4Bits(ip) < 0 ? null : ip;
+        }
         try {
-            byte[] address = parse(ip);
-            // Strict IPv4 parsing already enforces canonical decimal octets.
-            return ip.indexOf(':') < 0 ? ip : InetAddress.getByAddress(address).getHostAddress();
+            return InetAddress.getByAddress(parse(ip)).getHostAddress();
         } catch (UnknownHostException | IllegalArgumentException e) {
             return null;
         }
@@ -89,7 +104,19 @@ final class PatriciaTrie {
                 throw new IllegalArgumentException("invalid IPv6 literal", e);
             }
         }
-        byte[] bytes = new byte[4];
+        long bits = ipv4Bits(ip);
+        if (bits < 0L) {
+            throw new IllegalArgumentException("invalid IPv4 literal");
+        }
+        return new byte[]{(byte) (bits >>> 24), (byte) (bits >>> 16), (byte) (bits >>> 8), (byte) bits};
+    }
+
+    /** Non-throwing primitive parse: all unsigned IPv4 bit patterns fit in a long. */
+    private static long ipv4Bits(String ip) {
+        if (ip == null || ip.length() < 7 || ip.length() > 15) {
+            return -1;
+        }
+        long bits = 0;
         int octet = 0;
         int digits = 0;
         int value = 0;
@@ -97,23 +124,21 @@ final class PatriciaTrie {
             char ch = i == ip.length() ? '.' : ip.charAt(i);
             if (ch == '.') {
                 if (digits == 0 || octet == 4 || value > 255) {
-                    throw new IllegalArgumentException("invalid IPv4 literal");
+                    return -1;
                 }
-                bytes[octet++] = (byte) value;
+                bits = bits << 8 | value;
+                octet++;
                 digits = 0;
                 value = 0;
             } else {
                 if (ch < '0' || ch > '9' || digits == 3 || digits > 0 && value == 0) {
-                    throw new IllegalArgumentException("invalid IPv4 literal");
+                    return -1;
                 }
                 value = value * 10 + ch - '0';
                 digits++;
             }
         }
-        if (octet != 4) {
-            throw new IllegalArgumentException("invalid IPv4 literal");
-        }
-        return bytes;
+        return octet == 4 ? bits : -1;
     }
 
     private static int bit(byte[] address, int index) {

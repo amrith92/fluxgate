@@ -24,25 +24,29 @@ public final class PolicyKeyBuilder {
     static List<Long> buildKeys(String policyId, PolicyMatchResult result, Mac mac) {
         LinkedHashSet<Long> hashes = new LinkedHashSet<>();
         for (KeyContext context : result.keyContexts()) {
-            KeyBuilder builder = KeyBuilder.of().policy(policyId);
-            for (Map.Entry<KeyDimension, String> entry : context.sortedEntries()) {
-                switch (entry.getKey().type()) {
-                    case POLICY -> {
-                        if (!policyId.equals(entry.getValue())) {
-                            throw new IllegalArgumentException("policy dimension cannot override policy ID");
-                        }
-                    }
-                    case IP -> builder.ip(entry.getValue());
-                    case ROUTE -> builder.route(entry.getValue());
-                    case ATTRIBUTE -> builder.attribute(entry.getKey().name(), entry.getValue());
-                    case HEADER -> builder.header(entry.getKey().name(), entry.getValue());
-                    case GEO -> builder.geo(entry.getValue());
-                    case ROUTE_GROUP -> builder.routeGroup(entry.getValue());
-                    case MISSING -> builder.missing(entry.getKey().name());
-                }
-            }
-            hashes.add(builder.buildHash(mac));
+            hashes.add(hashContext(policyId, context, mac));
         }
         return List.copyOf(hashes);
+    }
+
+    static long hashContext(String policyId, KeyContext context, Mac mac) {
+        KeyBuilder builder = KeyBuilder.of().policy(policyId);
+        for (Map.Entry<KeyDimension, String> entry : context.sortedEntries()) {
+            switch (entry.getKey().type()) {
+                case POLICY -> {
+                    if (!policyId.equals(entry.getValue())) {
+                        throw new IllegalArgumentException("policy dimension cannot override policy ID");
+                    }
+                }
+                case IP -> builder.ip(entry.getValue());
+                case ROUTE -> builder.route(entry.getValue());
+                case ATTRIBUTE -> builder.attribute(entry.getKey().name(), entry.getValue());
+                case HEADER -> builder.header(entry.getKey().name(), entry.getValue());
+                case GEO -> builder.geo(entry.getValue());
+                case ROUTE_GROUP -> builder.routeGroup(entry.getValue());
+                case MISSING -> builder.missing(entry.getKey().name());
+            }
+        }
+        return builder.buildHash(mac);
     }
 }

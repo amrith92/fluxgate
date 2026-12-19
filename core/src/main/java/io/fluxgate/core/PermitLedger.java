@@ -1,9 +1,5 @@
 package io.fluxgate.core;
 
-import io.fluxgate.core.tierA.HybridHotKeyCache;
-import io.fluxgate.core.tierB.CountMinLogSketch;
-import io.fluxgate.core.tierB.HeavyKeeper;
-
 import java.time.Duration;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.locks.ReentrantLock;
@@ -17,14 +13,17 @@ import java.util.concurrent.locks.ReentrantLock;
 final class PermitLedger {
 
     private static final double REBASE_AT = 1_000_000_000d;
-    private static final int PROMOTION_ATTEMPTS = 8;
     final ReentrantLock lock = new ReentrantLock();
     private final double[][] debt;
     private final long[] salts;
-    private final int capacity;
-    private HybridHotKeyCache<Long, HotState> hot;
-    private final HeavyKeeper frequency;
-    private final CountMinLogSketch observations;
+    private final PrimitiveHotCache hot;
+    private final long[][] counts;
+    private final long[][] epochs;
+    private final long observationNanos;
+    private final int width;
+    private final int widthMask;
+    private long observationEpoch;
+    final Probe singleProbe = new Probe();
     private boolean initialized;
     private long lastNanos;
     private double virtualNow;
@@ -33,15 +32,17 @@ final class PermitLedger {
     private double initialDebt;
 
     PermitLedger(int capacity, int depth, int width, Duration observationWindow) {
-        this.capacity = capacity;
-        this.frequency = new HeavyKeeper(Math.min(1024, Math.max(16, capacity)), 0.9);
-        this.hot = new HybridHotKeyCache<>(capacity);
+        this.hot = new PrimitiveHotCache(capacity);
+        this.width = width;
+        this.widthMask = (width & (width - 1)) == 0 ? width - 1 : -1;
+        this.counts = new long[depth][width];
+        this.epochs = new long[depth][width];
+        this.observationNanos = observationWindow.toNanos();
         this.debt = new double[depth][width];
         this.salts = new long[depth];
         for (int i = 0; i < depth; i++) {
             salts[i] = ThreadLocalRandom.current().nextLong();
         }
-        this.observations = new CountMinLogSketch(depth, width, observationWindow);
     }
 
     boolean initialized() {
@@ -56,6 +57,7 @@ final class PermitLedger {
         if (!initialized) {
             initialized = true;
             lastNanos = now;
+            observationEpoch = Math.floorDiv(now, observationNanos);
             previousRate = rate;
             previousGeneration = generation;
             initialDebt = coldStartDebt;
@@ -68,6 +70,7 @@ final class PermitLedger {
                 virtualNow += elapsed / 1_000_000_000d * Math.min(previousRate, rate);
             }
             lastNanos = now;
+            observationEpoch = Math.floorDiv(now, observationNanos);
             if (virtualNow >= REBASE_AT) {
                 // The mirrored ledger is authoritative on every cache miss.
                 for (double[] row : debt) {
@@ -75,7 +78,7 @@ final class PermitLedger {
                         row[i] = Math.max(0d, row[i] - virtualNow);
                     }
                 }
-                hot = new HybridHotKeyCache<>(capacity);
+                hot.clear();
                 initialDebt = Math.max(0d, initialDebt - virtualNow);
                 virtualNow = 0d;
             }
@@ -84,44 +87,53 @@ final class PermitLedger {
         previousGeneration = generation;
     }
 
-    Prepared prepare(long key, double rate, double burst) {
-        frequency.offer(key);
-        HotState exact = hot.getIfPresent(key);
-        double tat = exact == null ? estimateTat(key) : exact.tat;
-        tat = Math.max(tat, virtualNow);
-        if (exact == null && frequency.estimate(key) >= PROMOTION_ATTEMPTS) {
-            final double seed = tat;
-            exact = hot.getOrCompute(key, () -> new HotState(seed));
-        }
-
+    long prepare(long key, double rate, double burst, Probe probe) {
         if (rate <= 0d || burst < 1d) {
-            return new Prepared(key, exact, tat, Long.MAX_VALUE);
+            return Long.MAX_VALUE;
         }
-        double next = tat + 1d;
-        double excess = (tat - virtualNow) - (Math.floor(burst) - 1d);
-        long retry = excess > 0d
-                ? Math.max(1L, (long) Math.ceil(excess / rate * 1_000_000_000d))
-                : 0L;
-        return new Prepared(key, exact, next, retry);
+        int slot = hot.find(key);
+        double tat;
+        if (slot >= 0) {
+            tat = hot.tat(slot);
+            hot.touch(slot);
+        } else {
+            tat = estimateTat(key);
+            if (hot.repeated(key)) {
+                slot = hot.insert(key, Math.max(tat, virtualNow));
+            }
+        }
+        tat = Math.max(tat, virtualNow);
+        probe.slot = slot;
+        probe.nextTat = tat + 1d;
+        double excess = (tat - virtualNow) - (burst - 1d);
+        return excess > 0d ? Math.max(1L, (long) Math.ceil(excess / rate * 1_000_000_000d)) : 0L;
     }
 
-    void commit(Prepared prepared) {
-        if (prepared.exact != null) {
-            prepared.exact.tat = prepared.nextTat;
-        }
+    void commit(long key, Probe probe) {
+        hot.commit(probe.slot, key, probe.nextTat);
         for (int row = 0; row < debt.length; row++) {
-            int cell = index(prepared.key, row);
-            debt[row][cell] = Math.max(debt[row][cell], prepared.nextTat);
+            int cell = index(key, row);
+            debt[row][cell] = Math.max(debt[row][cell], probe.nextTat);
+            if (epochs[row][cell] != observationEpoch) {
+                epochs[row][cell] = observationEpoch;
+                counts[row][cell] = 1;
+            } else if (counts[row][cell] != Long.MAX_VALUE) {
+                counts[row][cell]++;
+            }
         }
-        observations.increment(prepared.key, lastNanos);
     }
 
     boolean isHot(long key) {
-        return hot.isHot(key);
+        return hot.find(key) >= 0;
     }
 
     long observations(long key) {
-        return observations.estimate(key, lastNanos);
+        long min = Long.MAX_VALUE;
+        for (int row = 0; row < debt.length; row++) {
+            int cell = index(key, row);
+            min = Math.min(min, epochs[row][cell] == observationEpoch ? counts[row][cell] : 0L);
+        }
+        return min;
     }
 
     private double estimateTat(long key) {
@@ -133,20 +145,12 @@ final class PermitLedger {
     }
 
     private int index(long key, int row) {
-        long h = key ^ salts[row];
-        h = (h ^ (h >>> 33)) * 0xff51afd7ed558ccdL;
-        h = (h ^ (h >>> 33)) * 0xc4ceb9fe1a85ec53L;
-        return Math.floorMod(h ^ (h >>> 33), debt[row].length);
+        long hash = PrimitiveHotCache.mix(key ^ salts[row]);
+        return widthMask >= 0 ? (int) hash & widthMask : Math.floorMod(hash, width);
     }
 
-    record Prepared(long key, HotState exact, double nextTat, long retryNanos) {
-    }
-
-    private static final class HotState {
-        private double tat;
-
-        HotState(double tat) {
-            this.tat = tat;
-        }
+    static final class Probe {
+        private int slot;
+        private double nextTat;
     }
 }
