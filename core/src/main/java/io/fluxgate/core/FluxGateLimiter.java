@@ -70,12 +70,11 @@ public final class FluxGateLimiter {
 
     private long checkNanos(long keyHash, PolicyLedger policyLedger, long nowNanos) {
         PermitLedger ledger = policyLedger.forKey(keyHash);
-        ledger.lock.lock();
+        ledger.acquire();
         long retry;
-        EwmaTrafficEstimator.AdaptiveState state;
+        long effectiveNow;
         try {
-            long effectiveNow = ledger.effectiveNow(nowNanos);
-            state = estimator.recordLocalPermits(1L, effectiveNow);
+            effectiveNow = ledger.effectiveNow(nowNanos);
             var grant = allocation.snapshot(effectiveNow);
             double rate = grant.generation() == -1L ? policyLedger.staticRate
                     : limitScaler.scale(policyLedger.policy.limitPerSecond(), grant.share());
@@ -83,15 +82,15 @@ public final class FluxGateLimiter {
                     : allocatedBurst(policyLedger.policy, grant.share());
             ledger.advance(effectiveNow, rate, grant.generation(),
                     initialDebt(ledger, policyLedger.policy, grant, effectiveNow, rate));
-            retry = ledger.prepare(keyHash, rate, burst,
-                    ledger.singleProbe);
+            ledger.singleProbe.resetCells();
+            retry = ledger.prepare(keyHash, rate, burst, ledger.singleProbe);
             if (retry == 0L) {
                 ledger.commit(keyHash, ledger.singleProbe);
             }
         } finally {
             ledger.lock.unlock();
         }
-        record(retry, state);
+        record(retry, estimator.recordLocalPermits(1L, effectiveNow));
         return retry;
     }
 
@@ -107,6 +106,15 @@ public final class FluxGateLimiter {
         return new Budget(ledgerFor(policy));
     }
 
+    /**
+     * Construction-time optimization for one known canonical aggregate key per policy.
+     * If the policy already has an active ledger (or another pinned key), reuse it unchanged.
+     * Both bound and generic paths always resolve to the same authoritative state.
+     */
+    public Budget bindPinned(LimitPolicy policy, long canonicalKeyHash) {
+        return new Budget(ledgerFor(policy, canonicalKeyHash));
+    }
+
     public final class Budget {
         private final PolicyLedger ledger;
 
@@ -117,7 +125,14 @@ public final class FluxGateLimiter {
         public long checkNanos(long keyHash, long nowNanos) {
             return FluxGateLimiter.this.checkNanos(keyHash, ledger, nowNanos);
         }
+
+        public boolean isPinned(long keyHash) {
+            return ledger.stripe(keyHash) == -1;
+        }
     }
+
+    /** The committed alternative, if any, in a successful batch. */
+    public enum AdmissionChoice { NONE, PREFERRED, OVERFLOW }
 
     /** Caller-owned reusable transaction; not safe for concurrent use. */
     public AdmissionBatch newBatch() {
@@ -126,6 +141,7 @@ public final class FluxGateLimiter {
 
     public final class AdmissionBatch {
         private final Workspace workspace = new Workspace();
+        private AdmissionChoice lastChoice = AdmissionChoice.NONE;
 
         private AdmissionBatch() {
         }
@@ -137,7 +153,27 @@ public final class FluxGateLimiter {
             if (budget.ledger.owner != FluxGateLimiter.this) {
                 throw new IllegalArgumentException("budget belongs to a different limiter");
             }
-            workspace.add(budget.ledger, keyHash);
+            workspace.add(budget.ledger, keyHash, 0);
+        }
+
+        /**
+         * Add one preferred/overflow alternative to the mandatory targets in this transaction.
+         * Exactly one alternative is debited on success, preferring the primary. Neither is
+         * charged on a failed transaction. A target cannot be both mandatory and alternative.
+         */
+        public void addAlternative(Budget preferred, long preferredKey, Budget overflow, long overflowKey) {
+            if (workspace.inUse || workspace.alternative) {
+                throw new IllegalStateException("one alternative per inactive batch");
+            }
+            if (preferred.ledger.owner != FluxGateLimiter.this || overflow.ledger.owner != FluxGateLimiter.this) {
+                throw new IllegalArgumentException("budget belongs to a different limiter");
+            }
+            if (preferred.ledger == overflow.ledger && preferredKey == overflowKey) {
+                throw new IllegalArgumentException("alternative budgets must be distinct");
+            }
+            workspace.add(preferred.ledger, preferredKey, 1);
+            workspace.add(overflow.ledger, overflowKey, 2);
+            workspace.alternative = true;
         }
 
         /** Consumes and clears all targets, even on rejection or exception. */
@@ -146,12 +182,20 @@ public final class FluxGateLimiter {
                 throw new IllegalStateException("batch is executing");
             }
             workspace.inUse = true;
+            lastChoice = AdmissionChoice.NONE;
             try {
-                return checkWorkspace(workspace, nowNanos);
+                long retry = checkWorkspace(workspace, nowNanos);
+                lastChoice = workspace.choice;
+                return retry;
             } finally {
                 workspace.clear();
                 workspace.inUse = false;
             }
+        }
+
+        /** Read after a check, before clearing or executing the next batch. */
+        public AdmissionChoice lastChoice() {
+            return lastChoice;
         }
 
         public void clear() {
@@ -159,6 +203,7 @@ public final class FluxGateLimiter {
                 throw new IllegalStateException("batch is executing");
             }
             workspace.clear();
+            lastChoice = AdmissionChoice.NONE;
         }
     }
 
@@ -183,7 +228,7 @@ public final class FluxGateLimiter {
             for (var binding : bindings) {
                 PolicyLedger ledger = ledgerFor(binding.policy());
                 for (long key : binding.keys()) {
-                    workspace.add(ledger, key);
+                    workspace.add(ledger, key, 0);
                 }
             }
             return outcome(checkWorkspace(workspace, nowNanos));
@@ -217,23 +262,34 @@ public final class FluxGateLimiter {
         } else {
             Arrays.sort(targets, 0, count, TARGET_ORDER);
         }
-        PermitLedger previous = null;
-        for (int i = 0; i < count; i++) {
-            PermitLedger ledger = targets[i].ledger;
-            if (ledger != previous) {
-                ledger.lock.lock();
-                previous = ledger;
+        // Validate role conflicts before taking any locks. Duplicates in the mandatory
+        // list remain idempotent; a shared logical key cannot be an alternative too.
+        if (workspace.alternative) {
+            for (int i = 1; i < count; i++) {
+                if (targets[i].sameKey(targets[i - 1]) && targets[i].role != targets[i - 1].role) {
+                    throw new IllegalArgumentException("target is both mandatory and alternative");
+                }
             }
         }
-
-        EwmaTrafficEstimator.AdaptiveState state;
+        // Immutable sketch addressing does not require a ledger lock. Move hashing
+        // out of the shared aggregate's critical section and reuse the addresses at commit.
+        for (int i = 0; i < count; i++) {
+            Target target = targets[i];
+            if (i == 0 || !target.sameKey(targets[i - 1])) {
+                target.probe.resetCells();
+                target.ledger.precompute(target.key, target.probe);
+            }
+        }
+        acquireTargets(targets, count);
+        PermitLedger previous;
+        long effectiveNow = nowNanos;
         long retry = 0L;
+        long preferredRetry = 0L;
+        long overflowRetry = 0L;
         try {
-            long effectiveNow = nowNanos;
             for (int i = 0; i < count; i++) {
                 effectiveNow = targets[i].ledger.effectiveNow(effectiveNow);
             }
-            state = estimator.recordLocalPermits(1L, effectiveNow);
             var grant = allocation.snapshot(effectiveNow);
             previous = null;
             double rate = 0d;
@@ -253,38 +309,106 @@ public final class FluxGateLimiter {
                             initialDebt(target.ledger, policy, grant, effectiveNow, rate));
                     previous = target.ledger;
                 }
-                retry = Math.max(retry, target.ledger.prepare(target.key, rate, burst, target.probe));
+                long targetRetry = target.ledger.prepare(target.key, rate, burst, target.probe);
+                if (target.role == 0) {
+                    retry = Math.max(retry, targetRetry);
+                } else if (target.role == 1) {
+                    preferredRetry = targetRetry;
+                } else {
+                    overflowRetry = targetRetry;
+                }
             }
+            if (workspace.alternative) {
+                retry = Math.max(retry, Math.min(preferredRetry, overflowRetry));
+            }
+            int selected = preferredRetry == 0L ? 1 : 2;
             if (retry == 0L) {
                 for (int i = 0; i < count; i++) {
                     Target target = targets[i];
-                    if (i == 0 || !target.sameKey(targets[i - 1])) {
+                    if ((target.role == 0 || target.role == selected)
+                            && (i == 0 || !target.sameKey(targets[i - 1]))) {
                         target.ledger.commit(target.key, target.probe);
                     }
                 }
-            }
-        } finally {
-            previous = null;
-            for (int i = count - 1; i >= 0; i--) {
-                PermitLedger ledger = targets[i].ledger;
-                if (ledger != previous) {
-                    ledger.lock.unlock();
-                    previous = ledger;
+                if (workspace.alternative) {
+                    workspace.choice = selected == 1 ? AdmissionChoice.PREFERRED : AdmissionChoice.OVERFLOW;
                 }
             }
+        } finally {
+            releaseTargets(targets, count);
         }
-        record(retry, state);
+        record(retry, estimator.recordLocalPermits(1L, effectiveNow));
         return retry;
     }
 
-    private static final Comparator<Target> TARGET_ORDER = Comparator
-            .comparing((Target t) -> t.policyLedger.policy.id())
-            .thenComparingInt(t -> t.stripe).thenComparingLong(t -> t.key);
+    private static void acquireTargets(Target[] targets, int count) {
+        // The first lock may wait without holding anything. If a later stripe is
+        // busy, release the acquired prefix instead of convoying a shared root.
+        // Two retries at most; ordered blocking guarantees progress without a
+        // contention-based denial or an unbounded spin.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            PermitLedger previous = null;
+            int i = 0;
+            for (; i < count; i++) {
+                PermitLedger ledger = targets[i].ledger;
+                if (ledger == previous) {
+                    continue;
+                }
+                if (previous == null) {
+                    ledger.acquireComposite();
+                } else if (!ledger.lock.tryLock()) {
+                    break;
+                }
+                previous = ledger;
+            }
+            if (i == count) {
+                return;
+            }
+            releaseTargets(targets, i);
+            Thread.onSpinWait();
+        }
+        PermitLedger previous = null;
+        for (int i = 0; i < count; i++) {
+            PermitLedger ledger = targets[i].ledger;
+            if (ledger != previous) {
+                ledger.acquireComposite();
+                previous = ledger;
+            }
+        }
+    }
+
+    private static void releaseTargets(Target[] targets, int count) {
+        PermitLedger previous = null;
+        for (int i = count - 1; i >= 0; i--) {
+            PermitLedger ledger = targets[i].ledger;
+            if (ledger != previous) {
+                ledger.lock.unlock();
+                previous = ledger;
+            }
+        }
+    }
+
+    // Immutable numeric lock ranks: pinned aggregates first, then ordinary stripes.
+    // This avoids holding a private identity stripe while waiting for a shared aggregate.
+    private static final Comparator<Target> TARGET_ORDER = FluxGateLimiter::compareTargets;
+
+    private static int compareTargets(Target left, Target right) {
+        int result = Boolean.compare(left.stripe >= 0, right.stripe >= 0);
+        if (result == 0) {
+            result = Integer.compare(left.policyLedger.order, right.policyLedger.order);
+        }
+        if (result == 0) {
+            result = Integer.compare(left.stripe, right.stripe);
+        }
+        return result == 0 ? Long.compare(left.key, right.key) : result;
+    }
 
     private static final class Workspace {
         private Target[] targets = createTargets(8);
         private int count;
         private boolean inUse;
+        private boolean alternative;
+        private AdmissionChoice choice = AdmissionChoice.NONE;
 
         private static Target[] createTargets(int capacity) {
             Target[] result = new Target[capacity];
@@ -294,7 +418,7 @@ public final class FluxGateLimiter {
             return result;
         }
 
-        void add(PolicyLedger policyLedger, long key) {
+        void add(PolicyLedger policyLedger, long key, int role) {
             if (count == targets.length) {
                 int length = targets.length;
                 targets = Arrays.copyOf(targets, length * 2);
@@ -306,7 +430,8 @@ public final class FluxGateLimiter {
             target.policyLedger = policyLedger;
             target.stripe = policyLedger.stripe(key);
             target.key = key;
-            target.ledger = policyLedger.shards[target.stripe];
+            target.ledger = policyLedger.forStripe(target.stripe);
+            target.role = role;
         }
 
         void clear() {
@@ -315,6 +440,8 @@ public final class FluxGateLimiter {
                 targets[i].ledger = null;
             }
             count = 0;
+            alternative = false;
+            choice = AdmissionChoice.NONE;
             if (targets.length > 64) {
                 targets = createTargets(8);
             }
@@ -324,6 +451,7 @@ public final class FluxGateLimiter {
     private static final class Target {
         private PolicyLedger policyLedger;
         private int stripe;
+        private int role;
         private long key;
         private PermitLedger ledger;
         private final PermitLedger.Probe probe = new PermitLedger.Probe();
@@ -334,6 +462,10 @@ public final class FluxGateLimiter {
     }
 
     private PolicyLedger ledgerFor(LimitPolicy policy) {
+        return ledgerFor(policy, null);
+    }
+
+    private PolicyLedger ledgerFor(LimitPolicy policy, Long pinnedKey) {
         PolicyLedger existing = ledgers.get(policy.id());
         if (existing != null) {
             if (existing.policy != policy && !sameBudget(existing.policy, policy)) {
@@ -344,40 +476,82 @@ public final class FluxGateLimiter {
         synchronized (policies) {
             registerPolicy(policy);
             return ledgers.computeIfAbsent(policy.id(),
-                    id -> new PolicyLedger(this, policy, capacity, depth, width, observationWindow));
+                    id -> new PolicyLedger(this, policy, ledgers.size(), pinnedKey));
         }
     }
 
     private static final class PolicyLedger {
 
-        private final PermitLedger[] shards;
+        private volatile PermitLedger[] shards;
+        private final int stripeCount;
         private final FluxGateLimiter owner;
         private final LimitPolicy policy;
+        private final int order;
+        private final long pinnedKey;
+        private final PermitLedger pinned;
         private final double staticRate;
         private final double staticBurst;
 
-        PolicyLedger(FluxGateLimiter owner, LimitPolicy policy, int capacity, int depth, int width, Duration window) {
+        PolicyLedger(FluxGateLimiter owner, LimitPolicy policy, int order, Long pinnedKey) {
             this.owner = owner;
             this.policy = policy;
+            this.order = order;
+            this.pinnedKey = pinnedKey == null ? 0L : pinnedKey;
+            pinned = pinnedKey == null ? null : new PermitLedger(owner.observationWindow);
             staticRate = owner.limitScaler.scale(policy.limitPerSecond(), owner.allocation.ceiling());
             staticBurst = allocatedBurst(policy, owner.allocation.ceiling());
-            int count = Integer.highestOneBit(Math.min(64, Math.min(width, Math.max(1, capacity / 16))));
-            shards = new PermitLedger[count];
-            for (int i = 0; i < count; i++) {
-                int shardCapacity = capacity / count + (i < capacity % count ? 1 : 0);
-                int shardWidth = width / count + (i < width % count ? 1 : 0);
-                shards[i] = new PermitLedger(shardCapacity, depth, shardWidth, window);
+            stripeCount = Integer.highestOneBit(Math.min(64, Math.min(owner.width, Math.max(1, owner.capacity / 16))));
+            // A pure aggregate never allocates sketch arrays. If a caller later
+            // uses another key in this policy, create the ordinary stripes once.
+            if (pinned == null) {
+                shards = createShards();
             }
         }
 
+        private PermitLedger[] createShards() {
+            PermitLedger[] result = new PermitLedger[stripeCount];
+            for (int i = 0; i < stripeCount; i++) {
+                int shardCapacity = owner.capacity / stripeCount + (i < owner.capacity % stripeCount ? 1 : 0);
+                int shardWidth = owner.width / stripeCount + (i < owner.width % stripeCount ? 1 : 0);
+                result[i] = new PermitLedger(shardCapacity, owner.depth, shardWidth, owner.observationWindow);
+            }
+            return result;
+        }
+
         int stripe(long key) {
+            if (pinned != null && pinnedKey == key) {
+                return -1;
+            }
             long h = (key ^ (key >>> 33)) * 0xff51afd7ed558ccdL;
             h = (h ^ (h >>> 33)) * 0xc4ceb9fe1a85ec53L;
-            return (int) (h ^ (h >>> 33)) & (shards.length - 1);
+            return (int) (h ^ (h >>> 33)) & (stripeCount - 1);
+        }
+
+        PermitLedger forStripe(int stripe) {
+            if (stripe == -1) {
+                return pinned;
+            }
+            PermitLedger[] current = shards;
+            if (current == null) {
+                synchronized (this) {
+                    current = shards;
+                    if (current == null) {
+                        current = createShards();
+                        shards = current;
+                    }
+                }
+            }
+            return current[stripe];
         }
 
         PermitLedger forKey(long key) {
-            return shards[stripe(key)];
+            return forStripe(stripe(key));
+        }
+
+        PermitLedger existingForKey(long key) {
+            int stripe = stripe(key);
+            PermitLedger[] current = shards;
+            return stripe == -1 ? pinned : current == null ? null : current[stripe];
         }
     }
 
@@ -486,7 +660,10 @@ public final class FluxGateLimiter {
 
     public boolean isHot(long keyHash) {
         for (PolicyLedger policyLedger : ledgers.values()) {
-            PermitLedger ledger = policyLedger.forKey(keyHash);
+            PermitLedger ledger = policyLedger.existingForKey(keyHash);
+            if (ledger == null) {
+                continue;
+            }
             ledger.lock.lock();
             try {
                 if (ledger.isHot(keyHash)) {
@@ -502,7 +679,10 @@ public final class FluxGateLimiter {
     public long sketchEstimate(long keyHash) {
         long estimate = 0;
         for (PolicyLedger policyLedger : ledgers.values()) {
-            PermitLedger ledger = policyLedger.forKey(keyHash);
+            PermitLedger ledger = policyLedger.existingForKey(keyHash);
+            if (ledger == null) {
+                continue;
+            }
             ledger.lock.lock();
             try {
                 estimate = Math.max(estimate, ledger.observations(keyHash));

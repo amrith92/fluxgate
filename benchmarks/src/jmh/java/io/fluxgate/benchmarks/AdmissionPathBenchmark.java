@@ -1,7 +1,9 @@
 package io.fluxgate.benchmarks;
 
 import io.fluxgate.api.FluxGate;
+import io.fluxgate.core.AdmissionLanes;
 import io.fluxgate.core.FluxGateLimiter;
+import io.fluxgate.core.adaptive.StaticQuotaPlan;
 import io.fluxgate.core.policy.CompiledPolicySet;
 import io.fluxgate.core.policy.KeyContext;
 import io.fluxgate.core.policy.KeyDimension;
@@ -15,7 +17,10 @@ import org.openjdk.jmh.annotations.Level;
 import org.openjdk.jmh.annotations.Scope;
 import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
+import org.openjdk.jmh.infra.BenchmarkParams;
+import org.openjdk.jmh.infra.ThreadParams;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
@@ -28,8 +33,10 @@ public class AdmissionPathBenchmark {
     private FluxGate facade;
     private FluxGate scopedFacade;
     private FluxGateLimiter.Budget routeBudget;
+    private FluxGateLimiter.Budget genericHotBudget;
     private FluxGateLimiter.Budget accountBudget;
     private FluxGateLimiter.Budget disabledBudget;
+    private AdmissionLanes lanes;
     private LimitPolicy route;
     private LimitPolicy account;
 
@@ -47,9 +54,19 @@ public class AdmissionPathBenchmark {
                 PolicyMatcher.scoped(context -> true, List.of(KeyDimension.attribute("account"))));
         scopedFacade = FluxGate.builder().withPolicies(List.of(route, scopedAccount))
                 .withSecret("benchmark-only-secret").withShardCapacity(65_536).build();
-        routeBudget = limiter.bind(route);
+        routeBudget = limiter.bindPinned(route, 42L);
+        genericHotBudget = limiter.bind(new LimitPolicy("generic-hot", 10_000_000, 100_000_000, 60));
         accountBudget = limiter.bind(account);
         disabledBudget = limiter.bind(new LimitPolicy("disabled", 0, 0, 60));
+        lanes = new AdmissionLanes(limiter,
+                lane("lane-root", 10_000_000, 100_000_000),
+                lane("lane-protected", 6_000_000, 60_000_000),
+                lane("lane-open", 2_000_000, 20_000_000),
+                lane("lane-excess", 2_000_000, 20_000_000));
+    }
+
+    private static AdmissionLanes.Lane lane(String id, double rate, double burst) {
+        return new AdmissionLanes.Lane(new LimitPolicy(id, rate, burst, 60), 1L);
     }
 
     @State(Scope.Thread)
@@ -73,6 +90,35 @@ public class AdmissionPathBenchmark {
             batch = benchmark.limiter.newBatch();
             session = benchmark.scopedFacade.newAdmissionSession();
             repeated = new PolicyContext("192.0.2.1", "/reset-password", Map.of("account", "repeated"));
+        }
+    }
+
+    /** Explicit fixed worker partitions; separate semantics from a shared work-conserving budget. */
+    @State(Scope.Thread)
+    public static class PartitionedWorker {
+        private FluxGateLimiter.Budget route;
+        private FluxGateLimiter.Budget account;
+        private FluxGateLimiter.AdmissionBatch batch;
+        private long key;
+
+        @Setup(Level.Trial)
+        public void setup(BenchmarkParams params, ThreadParams thread) {
+            int workers = params.getThreads();
+            var weights = new LinkedHashMap<String, Long>();
+            for (int i = 0; i < workers; i++) {
+                weights.put("w" + i, 1L);
+            }
+            var plan = StaticQuotaPlan.weighted(Map.of("local", 1L)).partition("local", weights);
+            var local = FluxGateLimiter.builder().withStaticQuotaPlan(plan, "w" + thread.getThreadIndex())
+                    .withShardCapacity(Math.max(1, 65_536 / workers))
+                    .withSketch(4, Math.max(1, 65_536 / workers)).build();
+            route = local.bindPinned(new LimitPolicy("worker-route", 10_000_000, 100_000_000, 60), 42L);
+            account = local.bind(new LimitPolicy("worker-account", 10_000_000, 100_000_000, 60));
+            batch = local.newBatch();
+            // Establish an idle, continuously owned grant before the timed trial.
+            batch.add(route, 42L);
+            batch.add(account, 0L);
+            batch.checkNanos(System.nanoTime() - 10_000_000_000L);
         }
     }
 
@@ -113,6 +159,11 @@ public class AdmissionPathBenchmark {
     }
 
     @Benchmark
+    public boolean boundGenericHot(Admissions admissions) {
+        return admissions.record(genericHotBudget.checkNanos(42L, System.nanoTime()) == 0L);
+    }
+
+    @Benchmark
     public boolean boundUnique(KeySequence keys, Admissions admissions) {
         return admissions.record(accountBudget.checkNanos(++keys.key, System.nanoTime()) == 0L);
     }
@@ -126,6 +177,21 @@ public class AdmissionPathBenchmark {
     public boolean boundComposite(KeySequence keys, Worker worker, Admissions admissions) {
         worker.batch.add(routeBudget, 42L);
         worker.batch.add(accountBudget, ++keys.key);
+        return admissions.record(worker.batch.checkNanos(System.nanoTime()) == 0L);
+    }
+
+    @Benchmark
+    public boolean boundWorkerComposite(PartitionedWorker worker, Admissions admissions) {
+        worker.batch.add(worker.route, 42L);
+        worker.batch.add(worker.account, ++worker.key);
+        return admissions.record(worker.batch.checkNanos(System.nanoTime()) == 0L);
+    }
+
+    @Benchmark
+    public boolean boundLanes(KeySequence keys, Worker worker, Admissions admissions) {
+        long key = ++keys.key;
+        lanes.add(worker.batch, (key & 1L) == 0);
+        worker.batch.add(accountBudget, key);
         return admissions.record(worker.batch.checkNanos(System.nanoTime()) == 0L);
     }
 

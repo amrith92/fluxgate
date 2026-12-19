@@ -46,6 +46,19 @@ jobs:
           path: core/build/reports/traffic-shapes/traffic-shapes.csv
           if-no-files-found: error
 
+      - name: Anonymous admission lanes replay (Java 21)
+        if: matrix.java == 21
+        timeout-minutes: 10
+        run: ./gradlew :core:admissionLaneExperiment
+
+      - name: Upload admission lane evidence
+        if: matrix.java == 21 && success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: admission-lane-evidence
+          path: core/build/reports/admission-lanes/admission-lanes.csv
+          if-no-files-found: error
+
       - name: JMH admission smoke (Java 21)
         if: matrix.java == 21
         timeout-minutes: 15
@@ -71,7 +84,19 @@ jobs:
             echo "Pinned historical comparison baseline unavailable; running candidate only"
           fi
           java -jar "$JAR" '.*AdmissionPathBenchmark.*' -bm thrpt -tu s -f 1 -wi 1 -i 2 -w 1s -r 1s -t 4 -prof gc -rf json -rff benchmarks/build/admission-smoke/throughput.json
-          java -jar "$JAR" '.*AdmissionPathBenchmark.*' -bm sample -tu us -f 1 -wi 1 -i 2 -w 1s -r 1s -t 4 -rf json -rff benchmarks/build/admission-smoke/latency.json
+          java -jar "$JAR" '.*AdmissionPathBenchmark.*' -bm sample -tu ns -f 1 -wi 1 -i 2 -w 1s -r 1s -t 4 -prof gc -rf json -rff benchmarks/build/admission-smoke/latency.json
+          # Compare the exact prior primitive-admission implementation on this runner.
+          CONTENTION_BASE=01d5612ab08b649abbd8896ad307b5ddd6407e1a
+          if git cat-file -e "$CONTENTION_BASE^{commit}"; then
+            git worktree add --detach /tmp/fluxgate-contention-baseline "$CONTENTION_BASE"
+            (cd /tmp/fluxgate-contention-baseline && ./gradlew :benchmarks:jmhJar)
+            CONTEND_JAR=$(find /tmp/fluxgate-contention-baseline/benchmarks/build/libs -name '*-jmh.jar' -print -quit)
+            test -n "$CONTEND_JAR"
+            java -jar "$CONTEND_JAR" '.*AdmissionPathBenchmark\.(boundHot|boundUnique|boundComposite)$' -bm sample -tu ns -f 1 -wi 1 -i 2 -w 1s -r 1s -t 4 -prof gc -rf json -rff benchmarks/build/admission-smoke/baseline-contention.json
+          elif [ "${GITHUB_HEAD_REF:-}" = "perf/contended-admission" ]; then
+            echo "Required contention comparison baseline unavailable"
+            exit 1
+          fi
 
       - name: Upload JMH smoke evidence
         if: matrix.java == 21 && success()
