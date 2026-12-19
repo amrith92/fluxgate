@@ -4,7 +4,7 @@ Ratebraid is an embedded Java 17+ rate limiter for high-cardinality traffic. It 
 a bounded exact hot-key cache with a conservative approximate debt ledger for the long tail.
 Decisions are local to the JVM: no network or external datastore is required.
 
-![Isometric Ratebraid architecture: matched independent budgets, atomic decision, bounded keyed state, regional entitlement and optional local escrow](docs/assets/ratebraid-architecture.svg)
+![Ratebraid request flow: match independent route, account and source budgets; admit atomically only if every budget allows; state remains bounded and local](docs/assets/ratebraid-architecture.svg)
 
 Install version 1.0.0 from Maven Central:
 
