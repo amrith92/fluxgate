@@ -52,7 +52,12 @@ public final class Ratebraid {
         } else {
             engineBuilder.withQuotaShare(builder.quotaShare);
         }
-        if (builder.escrowWorkers > 0) {
+        if (builder.conservationLedger) {
+            engineBuilder.withConservationLedger();
+        }
+        if (builder.conservationEscrow) {
+            engineBuilder.withConservationEscrow(builder.escrowWorkers);
+        } else if (builder.escrowWorkers > 0) {
             engineBuilder.withLocalEscrow(builder.escrowWorkers, builder.escrowReclaim, builder.adaptiveEscrow,
                     builder.minimumBurstPerWorker);
         }
@@ -152,6 +157,8 @@ public final class Ratebraid {
         private int escrowWorkers;
         private long escrowReclaim;
         private boolean adaptiveEscrow;
+        private boolean conservationLedger;
+        private boolean conservationEscrow;
         private long minimumBurstPerWorker = 8;
         private int maxPolicies = 32;
 
@@ -229,6 +236,19 @@ public final class Ratebraid {
             return this;
         }
 
+        /** Experimental exact nano-permit debt ledger. */
+        public Builder withConservationLedger() {
+            conservationLedger = true;
+            return this;
+        }
+
+        /** Experimental count-triggered, one-permit-reserve local escrow. */
+        public Builder withConservationEscrow(int workers) {
+            withLocalEscrow(workers, 0, true, 8);
+            conservationEscrow = true;
+            return withConservationLedger();
+        }
+
         /** Opt-in JVM-local escrow for pinned policy aggregates. */
         public Builder withLocalEscrow(int workers, long reclaimTokens, boolean adaptive) {
             return withLocalEscrow(workers, reclaimTokens, adaptive, 8);
@@ -243,6 +263,7 @@ public final class Ratebraid {
             escrowWorkers = workers;
             escrowReclaim = reclaimTokens;
             adaptiveEscrow = adaptive;
+            conservationEscrow = false;
             this.minimumBurstPerWorker = minimumBurstPerWorker;
             return this;
         }

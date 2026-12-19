@@ -41,6 +41,23 @@ public final class AdmissionLanes {
      * every budget through the same limiter. No runtime allocator is required.
      */
     public AdmissionLanes(RatebraidLimiter limiter, Lane aggregate, Lane protectedLane, Lane open, Lane excess) {
+        this(limiter, aggregate, protectedLane, open, excess, false);
+    }
+
+    /**
+     * Experimental statically closed partition. The parent is a virtual
+     * capacity envelope: its ID must be new and cannot be bound independently.
+     * Requires the integer ledger and a static regional entitlement, without escrow.
+     * Children must be new policy IDs and may only spend their canonical key.
+     * The declared child scopes must cover all traffic intended for this parent.
+     */
+    public static AdmissionLanes partitioned(RatebraidLimiter limiter, Lane aggregate,
+                                            Lane protectedLane, Lane open, Lane excess) {
+        return new AdmissionLanes(limiter, aggregate, protectedLane, open, excess, true);
+    }
+
+    private AdmissionLanes(RatebraidLimiter limiter, Lane aggregate, Lane protectedLane,
+                           Lane open, Lane excess, boolean eliminateParent) {
         Objects.requireNonNull(limiter, "limiter");
         Objects.requireNonNull(aggregate, "aggregate");
         Objects.requireNonNull(protectedLane, "protectedLane");
@@ -63,10 +80,18 @@ public final class AdmissionLanes {
                 || burst > Math.floor(aggregate.policy().burstTokens())) {
             throw new IllegalArgumentException("child lanes exceed the aggregate rate or burst");
         }
-        this.aggregate = bind(limiter, aggregate);
+        if (eliminateParent) {
+            limiter.reserveVirtualParent(aggregate.policy(), protectedLane, open, excess);
+        }
+        Bound physicalParent = eliminateParent ? null : bind(limiter, aggregate);
         this.protectedLane = bind(limiter, protectedLane);
         this.open = bind(limiter, open);
         this.excess = excess == null ? null : bind(limiter, excess);
+        if (eliminateParent) {
+            this.aggregate = null;
+        } else {
+            this.aggregate = physicalParent;
+        }
     }
 
     private static Bound bind(RatebraidLimiter limiter, Lane lane) {
@@ -85,6 +110,8 @@ public final class AdmissionLanes {
         } else {
             batch.addAlternative(preferred.budget(), preferred.key(), excess.budget(), excess.key());
         }
-        aggregate.add(batch);
+        if (aggregate != null) {
+            aggregate.add(batch);
+        }
     }
 }

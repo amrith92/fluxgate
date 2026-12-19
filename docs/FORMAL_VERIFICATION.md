@@ -202,3 +202,11 @@ CI must independently reproduce the results at the reviewed head.
 
 The stable admission path, public controls, Maven artifacts and release
 process are not changed by this formal-specification track.
+
+## Java refinement follow-up
+
+See [Conservation refinement (experimental)](CONSERVATION_REFINEMENT.md) for
+the opt-in integer ledger, statically closed parent elision,
+count-triggered local escrow, and same-workload benchmark results.
+The additional `ceilingAnchor` theorem raises the audited Lean declaration count
+from the 36 in the original report to 37. The original TLC results are unchanged.

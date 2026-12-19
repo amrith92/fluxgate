@@ -356,6 +356,18 @@ theorem proportionalDeficit (counts : List Nat) (burst : Nat)
     _ = _ := weightedTotal counts (counts.length - 1)
 
 
+/-- When an integer virtual-time ledger becomes full at a fractional
+    position, anchoring the next debt at the ceiling (not the floor)
+    cannot credit any fraction earned before saturation. Quantities on
+    the right use the common denominator scale. -/
+theorem ceilingAnchor (q r unit scale : Nat) (hr : r < scale) :
+    q * scale + r + unit * scale ≤
+      (q + (if r = 0 then 0 else 1) + unit) * scale := by
+  by_cases h : r = 0
+  · simp [h, Nat.add_mul]
+  · simp only [if_neg h, Nat.add_mul, Nat.one_mul]
+    omega
+
 #print axioms stepConservation
 #print axioms stepCap
 #print axioms runConservation
@@ -392,5 +404,6 @@ theorem proportionalDeficit (counts : List Nat) (burst : Nat)
 #print axioms totalMapLe
 #print axioms weightedTotal
 #print axioms proportionalDeficit
+#print axioms ceilingAnchor
 
 end RatebraidFormal

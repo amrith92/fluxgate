@@ -12,7 +12,7 @@ final class PrimitiveHotCache {
 
     private final long[] keys;
     private final long[] touched;
-    private final double[] tats;
+    private final long[] tats;
     private final int sets;
     private final int setMask;
     private int lastSlot = -1;
@@ -25,7 +25,7 @@ final class PrimitiveHotCache {
     PrimitiveHotCache(int capacity) {
         keys = new long[capacity];
         touched = new long[capacity];
-        tats = new double[capacity];
+        tats = new long[capacity];
         sets = (capacity + 3) / 4;
         setMask = (sets & (sets - 1)) == 0 ? sets - 1 : -1;
         int frequencySize = Integer.highestOneBit(Math.max(16, Math.min(1024, capacity)));
@@ -48,6 +48,10 @@ final class PrimitiveHotCache {
     }
 
     double tat(int slot) {
+        return Double.longBitsToDouble(tats[slot]);
+    }
+
+    long fixedTat(int slot) {
         return tats[slot];
     }
 
@@ -75,6 +79,10 @@ final class PrimitiveHotCache {
     }
 
     int insert(long key, double tat) {
+        return insertFixed(key, Double.doubleToRawLongBits(tat));
+    }
+
+    int insertFixed(long key, long tat) {
         int start = setStart(key);
         int stop = Math.min(start + 4, keys.length);
         int victim = start;
@@ -94,6 +102,10 @@ final class PrimitiveHotCache {
     }
 
     void commit(int slot, long key, double tat) {
+        commitFixed(slot, key, Double.doubleToRawLongBits(tat));
+    }
+
+    void commitFixed(int slot, long key, long tat) {
         // Another target in the same transaction may have evicted this slot.
         if (slot >= 0 && touched[slot] != 0 && keys[slot] == key) {
             tats[slot] = tat;

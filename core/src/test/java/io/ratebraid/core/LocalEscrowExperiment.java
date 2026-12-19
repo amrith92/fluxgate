@@ -62,14 +62,14 @@ public final class LocalEscrowExperiment {
     }
 
     private static void replay(PrintWriter out, Shape shape, long seed, List<Event> trace, int mode) {
-        // Negative modes are shared/fixed; >= 1000 selects adaptive ownership.
+        // Negative modes are shared/fixed; >= 1000 selects adaptive ownership; 2000 conservation.
         var clock = new AtomicLong();
         LocalPermitEscrow[] pools = new LocalPermitEscrow[mode == -2 ? WORKERS : 1];
         var localDefs = BUDGETS.stream().map(b -> new LocalPermitEscrow.Budget(
                 b.id(), b.permitsPerSecond() / WORKERS, b.burst() / WORKERS)).toList();
         for (int i = 0; i < pools.length; i++) {
             pools[i] = new LocalPermitEscrow(mode < 0 ? 1 : WORKERS, Math.max(mode % 1000, 0),
-                    mode >= 1000, mode == -2 ? localDefs : BUDGETS, clock::get);
+                    mode >= 1000, mode == 2000, mode == -2 ? localDefs : BUDGETS, clock::get);
         }
         var eligible = new LocalPermitEscrow.Composition[pools.length];
         var open = new LocalPermitEscrow.Composition[pools.length];
@@ -139,7 +139,7 @@ public final class LocalEscrowExperiment {
         LocalPermitEscrowHarness.require(fast + slow == legitAdmitted + abuseAdmitted, "admission counters");
         LocalPermitEscrowHarness.require(fast + slow + denied == trace.size(), "offered counters");
         String label = mode == -1 ? "shared" : mode == -2 ? "fixed"
-                : mode >= 1000 ? "adaptive-" + mode % 1000 : "escrow-" + mode;
+                : mode == 2000 ? "conservation" : mode >= 1000 ? "adaptive-" + mode % 1000 : "escrow-" + mode;
         out.printf("%s,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n",
                 shape, seed, label, legit, legitAdmitted, protectedOffered, protectedAdmitted,
                 openOffered, openAdmitted, abuse, abuseAdmitted, fast, slow, denied, cachedDenied,
@@ -160,11 +160,12 @@ public final class LocalEscrowExperiment {
                     for (int chunk : RECLAIM) {
                         replay(out, shape, seed, trace, chunk);
                     }
-                    offered += trace.size() * (2 + RECLAIM.length);
+                    replay(out, shape, seed, trace, 2000);
+                    offered += trace.size() * (3 + RECLAIM.length);
                 }
             }
             System.out.printf("Local escrow replay: %,d events, %d trials, zero unsafe admissions%n", offered,
-                    Shape.values().length * 3 * (2 + RECLAIM.length));
+                    Shape.values().length * 3 * (3 + RECLAIM.length));
         }
     }
 }

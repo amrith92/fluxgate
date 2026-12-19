@@ -273,8 +273,17 @@ public final class TrafficShapeExperiment {
             }
             var builder = RatebraidLimiter.builder().withPolicies(POLICIES)
                     .withStaticQuotaPlan(PLAN, REGION_NAMES[region]).withShardCapacity(4096).withSketch(4, 65_536);
+            boolean conservation = Boolean.getBoolean("ratebraid.conservationReplay");
+            if (conservation) {
+                builder.withConservationLedger();
+            }
             if (escrow) {
-                builder.withLocalEscrow(4, 16, true).withEscrowClock(clock::get);
+                if (conservation) {
+                    builder.withConservationEscrow(4);
+                } else {
+                    builder.withLocalEscrow(4, 16, true);
+                }
+                builder.withEscrowClock(clock::get);
             }
             engine = builder.build();
             int workers = escrow ? 4 : 1;

@@ -1,0 +1,32 @@
+# Local evidence — 2026-12-19
+
+The CSVs are unchanged outputs from the existing seeded replay entry points:
+legacy and conservation traffic (35,337,600 events each), legacy and
+conservation lanes (144,820,800 events each), and the eight-mode escrow replay
+(3,640,632 events). `*-final.csv` is the conservation candidate after
+closed-partition identity fencing. These are separate synthetic trials, not
+production traffic or unique people.
+
+The JMH summary is extracted from short local JMH 1.37 runs. Unit tests
+and experiments were compiled with JDK 21's compiler using source/target 17
+(the local JDK image lacks the release-17 symbol table). Runs used a Java 21
+runtime, not a Java 17 runtime. The hosted CI workflow runs Gradle on Java 17
+and 21; this is pending. Each timed benchmark used one fork, one 1-second
+warmup, two 1-second measurement iterations and the GC profiler, with 512 MiB
+initial/max heap. Four-thread sample-mode results include sampler/profiler
+overhead; reported allocation is normalized measured allocation, not a proof
+of zero heap allocations. One-thread results are JMH average-time results,
+not request percentiles. The work was run on a shared VM, and results are not
+suitable for SLA claims or statistical significance claims.
+
+The local baseline comparison switches the legacy mode on in the same
+candidate tree. `base-*` uses the untouched pre-refinement Java snapshot of
+main (the Java files match the parent formal PR). Neither is a replacement
+for long-run replicated benchmarks on a dedicated runner. The CI script
+compares modes within the same checkout and uploads the full raw JMH JSON.
+
+Two timing summaries are retained: `jmh-initial-summary.csv` is the initial
+candidate run, before the final defensive batch-validation refactor;
+`jmh-summary.csv` is the final candidate run. The untouched base is the
+same run in both summaries. The wide variance between runs is itself an
+adverse result: do not infer a reliable p99 improvement from either alone.

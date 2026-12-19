@@ -203,10 +203,16 @@ public final class AdmissionLaneExperiment {
 
         RegionEngine(Mode mode, int region) {
             share = PLAN.shareFor(REGIONS[region]);
-            gate = RatebraidLimiter.builder().withStaticQuotaPlan(PLAN, REGIONS[region])
-                    .withSketch(4, 65_536).withShardCapacity(4096).build();
+            boolean conservation = Boolean.getBoolean("ratebraid.conservationReplay");
+            var builder = RatebraidLimiter.builder().withStaticQuotaPlan(PLAN, REGIONS[region])
+                    .withSketch(4, 65_536).withShardCapacity(4096);
+            if (conservation) {
+                builder.withConservationLedger();
+            }
+            gate = builder.build();
             var parent = lane("anonymous", 200, 40);
-            root = gate.bindPinned(parent.policy(), parent.canonicalKeyHash());
+            root = conservation && mode != Mode.SHARED ? null
+                    : gate.bindPinned(parent.policy(), parent.canonicalKeyHash());
             sourceBudget = gate.bind(new LimitPolicy("source", 40, 16, 60));
             accountBudget = gate.bind(new LimitPolicy("account", 20, 10, 60));
             batch = gate.newBatch();
@@ -220,7 +226,8 @@ public final class AdmissionLaneExperiment {
                 var r = lane("protected", 2 * mode.reserved, 40 * mode.reserved / 100);
                 var o = lane("open", 2 * mode.open, 40 * mode.open / 100);
                 var e = mode.excess == 0 ? null : lane("excess", 2 * mode.excess, 40 * mode.excess / 100);
-                lanes = new AdmissionLanes(gate, parent, r, o, e);
+                lanes = conservation ? AdmissionLanes.partitioned(gate, parent, r, o, e)
+                        : new AdmissionLanes(gate, parent, r, o, e);
                 reserved = bucket(r.policy().limitPerSecond(), r.policy().burstTokens(), 1);
                 open = bucket(o.policy().limitPerSecond(), o.policy().burstTokens(), 1);
                 excess = e == null ? null : bucket(e.policy().limitPerSecond(), e.policy().burstTokens(), 1);

@@ -62,6 +62,7 @@ public final class LocalPermitEscrow {
     private final Map<String, Integer> indexes;
     private final long reclaimLimit;
     private final boolean adaptive;
+    private final boolean conservation;
     private final AtomicLongArray emptyUntil;
     private final LongSupplier clock;
     private final long observationNanos;
@@ -82,7 +83,12 @@ public final class LocalPermitEscrow {
 
     LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, List<Budget> budgets,
                       LongSupplier clock) {
-        this(workerCount, reclaimTokens, adaptive, definitions(budgets), clock, ONE);
+        this(workerCount, reclaimTokens, adaptive, false, budgets, clock);
+    }
+
+    LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
+                      List<Budget> budgets, LongSupplier clock) {
+        this(workerCount, reclaimTokens, adaptive, conservation, definitions(budgets), clock, ONE, budgets.size());
         long now = clock.getAsLong();
         for (Budget budget : budgets) {
             configure(indexes.get(budget.id()), budget.permitsPerSecond() * ONE,
@@ -91,17 +97,13 @@ public final class LocalPermitEscrow {
     }
 
     /** Internal pool: slots assigned to immutable pinned policy ledger ranks. */
-    LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, int capacity,
+    LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation, int capacity,
                       LongSupplier clock, long observationNanos) {
-        this(workerCount, reclaimTokens, adaptive, Map.of(), clock, observationNanos, capacity);
+        this(workerCount, reclaimTokens, adaptive, conservation, Map.of(), clock, observationNanos, capacity);
     }
 
-    private LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, Map<String, Integer> indexes,
-                              LongSupplier clock, long observationNanos) {
-        this(workerCount, reclaimTokens, adaptive, indexes, clock, observationNanos, indexes.size());
-    }
-
-    private LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, Map<String, Integer> indexes,
+    private LocalPermitEscrow(int workerCount, long reclaimTokens, boolean adaptive, boolean conservation,
+                              Map<String, Integer> indexes,
                               LongSupplier clock, long observationNanos, int capacity) {
         if (workerCount < 1 || workerCount > MAX_SHARDS || reclaimTokens < 0 || reclaimTokens > ONE
                 || capacity < 1 || capacity > MAX_BUDGETS || observationNanos <= 0) {
@@ -110,6 +112,7 @@ public final class LocalPermitEscrow {
         this.clock = Objects.requireNonNull(clock);
         this.indexes = indexes;
         this.adaptive = adaptive;
+        this.conservation = conservation;
         this.observationNanos = observationNanos;
         reclaimLimit = reclaimTokens * ONE;
         rates = new long[capacity];
@@ -350,19 +353,31 @@ public final class LocalPermitEscrow {
         long missing = ONE - localDebit;
         if (missing != 0) {
             debitPeers(worker, budget, missing);
-            long wanted = Math.min(reclaimLimit, local.cap[budget] - local.credit[budget]);
+        }
+        observe(local, budget, now);
+        if (conservation && missing != 0) {
+            rebalanceConservation(worker, budget);
+        }
+        if (missing != 0) {
+            // The conservation controller derives reclaim from owned headroom,
+            // not from a separate operator-supplied batch parameter.
+            long headroom = local.cap[budget] - local.credit[budget];
+            long wanted = conservation ? headroom : Math.min(reclaimLimit, headroom);
             long moved = debitPeers(worker, budget, wanted);
             local.credit[budget] += moved;
             local.transferred = saturatingAdd(local.transferred, moved);
         }
-        observe(local, budget, now);
-        if (adaptive && missing != 0 && now - lastRebalance[budget] >= REBALANCE_NANOS) {
+        if (!conservation && adaptive && missing != 0 && now - lastRebalance[budget] >= REBALANCE_NANOS) {
             rebalance(worker, budget, now);
         }
     }
 
     private void observe(Shard local, int budget, long now) {
-        if (adaptive) {
+        if (conservation) {
+            // Bound each worker's evidence by one burst. Count only committed
+            // work; no wall-clock sample window or rejected-demand signal.
+            local.samples[budget] = Math.min(caps[budget] / ONE, local.samples[budget] + 1);
+        } else if (adaptive) {
             if (now - local.sampleStart[budget] >= SAMPLE_NANOS) {
                 local.sampleStart[budget] = now;
                 local.samples[budget] = 0;
@@ -445,6 +460,62 @@ public final class LocalPermitEscrow {
             shards[worker].transferred = saturatingAdd(shards[worker].transferred, moved);
         }
         shards[worker].rebalances = saturatingAdd(shards[worker].rebalances, 1);
+    }
+
+    /**
+     * q_i = 1 + (B-N) * count_i / sum(counts). Rebalance only on a successful
+     * reclaim after at least one burst's worth of committed observations.
+     * Total cap/rate exactly conserved, each worker retains >= one permit.
+     * For a grant too small for that floor, retain its equal split.
+     */
+    private void rebalanceConservation(int worker, int budget) {
+        long cap = caps[budget];
+        long burst = cap / ONE;
+        if (burst < shards.length) {
+            return;
+        }
+        long total = 0;
+        for (int i = 0; i < shards.length; i++) {
+            weights[i] = shards[i].samples[budget];
+            total += weights[i];
+        }
+        if (total < burst) {
+            return;
+        }
+        long dynamicCap = cap - shards.length * ONE;
+        long assignedCap = 0, assignedRate = 0, surplus = 0;
+        boolean changed = false;
+        for (int i = 0; i < shards.length; i++) {
+            Shard shard = shards[i];
+            long nextCap = i == shards.length - 1 ? cap - assignedCap
+                    : ONE + FixedPointQuota.proportional(dynamicCap, weights[i], total);
+            assignedCap += nextCap;
+            long nextRate = i == shards.length - 1 ? rates[budget] - assignedRate
+                    : FixedPointQuota.proportional(rates[budget], nextCap, cap);
+            assignedRate += nextRate;
+            shard.samples[budget] = 0;
+            if (nextCap != shard.cap[budget]
+                    || nextRate != shard.rateWhole[budget] * ONE + shard.rateFraction[budget]) {
+                changed = true;
+                setRate(shard, budget, nextRate);
+                shard.cap[budget] = nextCap;
+                // Discard the sub-nano-permit residue, never mint credit.
+                shard.remainder[budget] = 0;
+                long extra = Math.max(0, shard.credit[budget] - nextCap);
+                shard.credit[budget] -= extra;
+                surplus += extra;
+            }
+        }
+        for (int step = 0; step < shards.length && surplus > 0; step++) {
+            Shard shard = shards[(worker + step) % shards.length];
+            long moved = Math.min(surplus, shard.cap[budget] - shard.credit[budget]);
+            shard.credit[budget] += moved;
+            surplus -= moved;
+            shards[worker].transferred = saturatingAdd(shards[worker].transferred, moved);
+        }
+        if (changed) {
+            shards[worker].rebalances = saturatingAdd(shards[worker].rebalances, 1);
+        }
     }
 
     private static long scaledShare(long total, long share) {
