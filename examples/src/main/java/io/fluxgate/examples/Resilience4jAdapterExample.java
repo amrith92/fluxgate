@@ -1,62 +1,57 @@
 package io.fluxgate.examples;
 
-import io.fluxgate.adapters.resilience4j.Resilience4jAdapter;
+import io.fluxgate.adapters.resilience4j.FluxGateDecorators;
+import io.fluxgate.adapters.resilience4j.FluxGateRejectedException;
 import io.fluxgate.api.FluxGate;
-import io.fluxgate.core.FluxGateLimiter;
-import io.fluxgate.core.policy.CompiledPolicySet;
-import io.fluxgate.core.policy.PolicyCompiler;
-import io.fluxgate.core.policy.PolicyContext;
+import io.fluxgate.core.policy.KeyDimension;
+import io.fluxgate.core.policy.LimitPolicy;
+import io.fluxgate.core.policy.PolicyMatcher;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.retry.Retry;
+import io.github.resilience4j.retry.RetryConfig;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
-/**
- * Demonstrates how to prepare request metadata so FluxGate's Resilience4j adapter can be
- * used inside a decorator or filter chain.
- */
+/** Run with ./gradlew :examples:run --args=resilience4j. */
 public final class Resilience4jAdapterExample {
 
     private Resilience4jAdapterExample() {
     }
 
+    private record Context(String ip, String route, Map<String, String> attributes)
+            implements FluxGate.RequestContext {
+    }
+
     public static void main(String[] args) {
-        Path policyPath = Path.of("config", "limits.yaml");
-        if (!Files.exists(policyPath)) {
-            policyPath = Path.of("examples", "config", "limits.yaml");
-        }
+        var root = new LimitPolicy("checkout-route", 0.01, 2, 60,
+                PolicyMatcher.scoped(ctx -> true, List.of(KeyDimension.policy())));
+        var account = new LimitPolicy("checkout-account", 0.01, 1, 60,
+                PolicyMatcher.scoped(ctx -> true, List.of(KeyDimension.attribute("account"))));
+        var gate = FluxGate.builder().withPolicies(List.of(root, account))
+                .withShardCapacity(1024).withSketch(2, 4096).build();
 
-        CompiledPolicySet policies = PolicyCompiler.fromYaml(policyPath);
-        FluxGate fluxGate = FluxGate.builder()
-                .withPolicySet(policies)
-                .withSecret("resilience4j-demo")
-                .build();
-        FluxGateLimiter limiter = fluxGate.limiter();
+        var breaker = CircuitBreaker.of("checkout", CircuitBreakerConfig.custom()
+                .ignoreExceptions(FluxGateRejectedException.class).build());
+        var retry = Retry.of("checkout", RetryConfig.custom().maxAttempts(2)
+                .ignoreExceptions(FluxGateRejectedException.class).build());
 
-        Resilience4jAdapter adapter = new Resilience4jAdapter(limiter, key -> {
-            throw new UnsupportedOperationException("use compositional bindings");
-        });
+        // The breaker wraps only upstream work. Admission is inside Retry, so
+        // a retry of an upstream failure spends a new permit.
+        Supplier<String> upstream = CircuitBreaker.decorateSupplier(breaker, () -> "checkout payload");
 
-        Supplier<String> upstream = () -> "payload";
-        Supplier<String> guarded = () -> {
-            var context = new PolicyContext("203.0.113.24", "/checkout", Map.of());
-            var outcome = adapter.acquireBindings(policies.bindings(context, "resilience4j-demo"));
-            if (!outcome.allowed()) {
-                Duration retryAfter = Duration.ofNanos(outcome.retryAfterNanos());
-                throw new IllegalStateException("Rate limited, retry after " + retryAfter);
-            }
-            return upstream.get();
-        };
-
-        for (int i = 0; i < 3; i++) {
+        for (String accountId : List.of("a", "a", "b", "c")) {
+            var context = new Context("203.0.113.24", "/checkout", Map.of("account", accountId));
+            var guarded = FluxGateDecorators.decorateSupplier(
+                    FluxGateDecorators.forContext(gate, () -> context), upstream);
+            var call = Retry.decorateSupplier(retry, guarded);
             try {
-                System.out.println("Call " + (i + 1) + ": " + guarded.get());
-            } catch (IllegalStateException rateLimited) {
-                System.out.println(rateLimited.getMessage());
+                System.out.println("Account " + accountId + ": " + call.get());
+            } catch (FluxGateRejectedException denied) {
+                System.out.println("Account " + accountId + ": HTTP 429, retry after " + denied.retryAfter());
             }
         }
     }
-
 }

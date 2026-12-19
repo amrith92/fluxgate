@@ -1,9 +1,18 @@
 policies:
   - id: checkout
-    limitPerSecond: 1
-    burst: 1
-    windowSeconds: 1
+    limitPerSecond: 10
+    burst: 20
     match:
       any:
+        - route: "/checkout"
         - route: "/checkout/**"
-        - route: "/api/**"
+    keyBy: [policy]
+
+  - id: checkout-account
+    limitPerSecond: 1
+    burst: 3
+    match:
+      any:
+        - route: "/checkout"
+        - route: "/checkout/**"
+    keyBy: ['attribute:account']

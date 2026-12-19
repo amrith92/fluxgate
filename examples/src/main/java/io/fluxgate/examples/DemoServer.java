@@ -3,6 +3,7 @@ package io.fluxgate.examples;
 import io.fluxgate.api.FluxGate;
 import io.fluxgate.api.RateLimitResult;
 import spark.Service;
+import spark.Spark;
 
 public final class DemoServer {
 
@@ -13,7 +14,7 @@ public final class DemoServer {
                 .withShardCapacity(32_768)
                 .withSketch(4, 1 << 15)
                 .build();
-        Service http = Service.ignite().port(8080);
+        Service http = Service.ignite().ipAddress("127.0.0.1").port(8080);
         http.before((request, response) -> {
             RateLimitResult result = limiter.check(new FluxGate.RequestContext() {
                 @Override
@@ -29,17 +30,10 @@ public final class DemoServer {
             if (!result.isAllowed()) {
                 response.status(429);
                 response.header("Retry-After", String.valueOf(result.retryAfter().seconds()));
-                halt(429, "Too many requests\n");
+                Spark.halt(429, "Too many requests\n");
             }
         });
         http.get("/*", (request, response) -> "OK\n");
     }
 
-    private static void halt(int status, String body) {
-        throw halt(status, body, null);
-    }
-
-    private static RuntimeException halt(int status, String body, Throwable cause) {
-        return new RuntimeException("HTTP " + status + ": " + body, cause);
-    }
 }

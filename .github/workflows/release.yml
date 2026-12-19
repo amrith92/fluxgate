@@ -78,7 +78,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
 
       - name: Assemble modules
-        run: ./gradlew assemble --stacktrace
+        run: ./gradlew assemble --stacktrace "-PreleaseVersion=${GITHUB_REF_NAME#v}"
 
       - name: Extract version
         id: version

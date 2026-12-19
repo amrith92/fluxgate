@@ -4,7 +4,7 @@ import org.gradle.testing.jacoco.tasks.JacocoReport
 
 allprojects {
     group = 'io.fluxgate'
-    version = '0.1.0'
+    version = providers.gradleProperty('releaseVersion').getOrElse('0.1.0')
 
     repositories {
         mavenCentral()
@@ -131,7 +131,38 @@ project(':api') {
 
 project(':adapters:resilience4j') {
     dependencies {
-        api project(':core')
+        api project(':api')
+        api 'io.github.resilience4j:resilience4j-core:2.3.0'
+        testImplementation 'io.github.resilience4j:resilience4j-circuitbreaker:2.3.0'
+        testImplementation 'io.github.resilience4j:resilience4j-retry:2.3.0'
+        testImplementation 'io.github.resilience4j:resilience4j-bulkhead:2.3.0'
+        testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    }
+}
+
+// Install all library modules together, with dependency metadata, from a source checkout.
+// No remote Maven publishing repository or credentials are configured here.
+[project(':core'), project(':api'), project(':adapters:resilience4j')].each { library ->
+    library.apply plugin: 'maven-publish'
+    library.java.withSourcesJar()
+    library.publishing {
+        publications {
+            mavenJava(MavenPublication) {
+                from library.components.java
+                artifactId = "fluxgate-${library.name}"
+                pom {
+                    name = "FluxGate ${library.name}"
+                    description = 'Embedded bounded-state rate limiting for Java'
+                    url = 'https://github.com/amrith92/fluxgate'
+                    licenses {
+                        license {
+                            name = 'Apache License, Version 2.0'
+                            url = 'https://www.apache.org/licenses/LICENSE-2.0'
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -142,6 +173,8 @@ project(':examples') {
         implementation project(':api')
         implementation project(':core')
         implementation project(':adapters:resilience4j')
+        implementation 'io.github.resilience4j:resilience4j-circuitbreaker:2.3.0'
+        implementation 'io.github.resilience4j:resilience4j-retry:2.3.0'
         implementation 'com.sparkjava:spark-core:2.9.4'
         implementation 'org.slf4j:slf4j-simple:2.0.12'
     }

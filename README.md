@@ -4,6 +4,19 @@ FluxGate is an embedded Java 17+ rate limiter for high-cardinality traffic. It c
 a bounded exact hot-key cache with a conservative approximate debt ledger for the long tail.
 Decisions are local to the JVM: no network or external datastore is required.
 
+## Documentation
+
+| Guide | Start here for |
+| --- | --- |
+| [Getting started](docs/GETTING_STARTED.md) | Installation from source, Java integration, runnable examples |
+| [Policy reference](docs/POLICY_REFERENCE.md) | YAML fields, matchers, independent keys and traffic-class reservations |
+| [Production operations](docs/PRODUCTION_GUIDE.md) | Deployment modes, trusted metadata, rollout, metrics, troubleshooting |
+| [Resilience4j integration](docs/RESILIENCE4J.md) | Real 2.x decorators, retries, circuit breakers and async handling |
+| [Tuning](docs/TUNING_GUIDE.md) | Memory sizing and performance trade-offs |
+| [Algorithm and guarantees](docs/ALGORITHMIC_DESIGN.md) | Safety envelope, high-cardinality state and quota boundaries |
+| [Performance evidence](docs/CONTENDED_ADMISSION.md) | Contended admission and [traffic replay](docs/TRAFFIC_SHAPES.md) |
+| [Optional instruction profiling](docs/PROFILING.md) | Investigating JVM instruction hotspots |
+
 ## Guarantees and limits
 
 - All matched policies and all of their independent budgets must admit a request. Admission
@@ -37,7 +50,7 @@ FluxGate.RequestContext ctx = new FluxGate.RequestContext() {
 RateLimitResult result = limiter.check(ctx);
 if (!result.isAllowed()) {
     return Response.status(429)
-            .header("Retry-After", result.retryAfter().seconds())
+            .header("Retry-After", String.valueOf(result.retryAfter().seconds()))
             .build();
 }
 ```
@@ -198,7 +211,7 @@ for constraints, trade-offs, proof outline, and benchmark evidence.
 ```
 
 Modules: `core` (engine and policy compilation), `api` (facade), `adapters:resilience4j`
-(single-call and compositional integration), `examples`, `benchmarks`, and `test`.
+(optional real Resilience4j 2.x functional decorators and compositional integration), `examples`, `benchmarks`, and `test`.
 
 See [algorithmic design](docs/ALGORITHMIC_DESIGN.md), [tuning](docs/TUNING_GUIDE.md),
 [examples](docs/EXAMPLES.md), and the [hardening audit](docs/HARDENING_AUDIT.md).
