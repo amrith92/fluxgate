@@ -22,6 +22,7 @@ Ratebraid is an embedded Java 17+ rate limiter for high-cardinality traffic. It 
 
 ## Design and evidence
 
+- [Performance investigation](PERFORMANCE_INVESTIGATION.md) — adverse results, longer measurements and tuning sensitivities.
 - [Benchmarks and visualizations](BENCHMARKS.md) — measured high-cardinality, exact-reference, isolation, allocation and escrow results.
 - [Algorithm and guarantees](ALGORITHMIC_DESIGN.md)
 - [Contended admission](CONTENDED_ADMISSION.md)

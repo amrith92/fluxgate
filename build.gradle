@@ -111,6 +111,26 @@ project(':core') {
         args layout.buildDirectory.file('reports/admission-lanes/admission-lanes.csv').get().asFile.absolutePath
     }
 
+    tasks.register('cardinalityTuningExperiment', JavaExec) {
+        dependsOn tasks.named('testClasses')
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'io.ratebraid.core.CardinalityTuningExperiment'
+        maxHeapSize = '512m'
+        args providers.gradleProperty('cardinalityDepth').getOrElse('4'),
+                providers.gradleProperty('cardinalityWidth').getOrElse('65536'),
+                providers.gradleProperty('cardinalityCapacity').getOrElse('65536'),
+                providers.gradleProperty('cardinalitySeed').getOrElse('93217')
+    }
+
+    tasks.register('admissionLaneLeakageSweep', JavaExec) {
+        dependsOn tasks.named('testClasses')
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'io.ratebraid.core.AdmissionLaneExperiment'
+        maxHeapSize = '512m'
+        args layout.buildDirectory.file('reports/admission-lanes/leakage-sweep.csv').get().asFile.absolutePath,
+                '--leakage-sweep'
+    }
+
     dependencies {
         implementation 'org.slf4j:slf4j-api:2.0.12'
         implementation 'com.fasterxml.jackson.core:jackson-databind:2.16.1'

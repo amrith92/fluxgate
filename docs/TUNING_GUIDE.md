@@ -4,6 +4,7 @@
 | --- | --- |
 | `withShardCapacity(int)` | Total exact-cache entries **per policy**, split across stripes. |
 | `withSketch(depth, width)` | Debt ledger and observation-counter dimensions **per policy**, split across stripes. Increase width to reduce collision rejection; depth provides independent choices. |
+| `withCompositeWaitSpins(int)` | Core-only bounded composite lock-wait spins (0–1024; default 256). Trade median latency against tails; measure before changing. |
 | `withRotationPeriod(Duration)` | Observation window only. Changing it cannot replenish permits. |
 | `withSliceWindow(Duration)` | Core-only override of the observation window. |
 | `withMaxPolicies(int)` | Policy registry bound (default 32). Budget RAM for all active policies. |
@@ -159,3 +160,5 @@ without establishing separate baselines.
 4. Measure allocation, JVM residency and GC, CPU, throughput and p50/p99/p99.9.
 5. Change one parameter at a time; preserve a baseline and regression workloads.
 6. Canary with production-shaped traffic and back out if safety or service SLOs regress.
+
+See the [performance investigation](PERFORMANCE_INVESTIGATION.md) for same-memory sketch depth/width comparisons, composite spin tuning, the escrow burst threshold and leakage sensitivity.

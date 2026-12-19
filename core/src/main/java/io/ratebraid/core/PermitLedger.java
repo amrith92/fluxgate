@@ -16,7 +16,6 @@ final class PermitLedger {
     private static final double REBASE_AT = 1_000_000_000d;
     private static final boolean MULTICORE = Runtime.getRuntime().availableProcessors() > 1;
 
-    private static final int COMPOSITE_SPINS = MULTICORE ? 256 : 0;
     private final boolean pinned;
     private final int pinnedSpins;
     private double pinnedTat;
@@ -80,8 +79,8 @@ final class PermitLedger {
         }
     }
 
-    void acquireComposite() {
-        acquireWithSpins(COMPOSITE_SPINS);
+    void acquireComposite(int spins) {
+        acquireWithSpins(MULTICORE ? spins : 0);
     }
 
     private void acquireWithSpins(int spins) {

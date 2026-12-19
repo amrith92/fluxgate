@@ -1,0 +1,8 @@
+Local Java 21 validation (source and target 17; not a Java 17 runtime run):
+- All 99 core/API JUnit tests passed across the initial scan (98 successes) and the documented-policy test rerun (1 success). The initial scan ran from the wrong module directory for the documented-policy test; rerun used api/ as Gradle does.
+- AdmissionInvariantHarness: PASS, 17 scenarios.
+- ContendedAdmissionHarness: PASS, including mixed admissions at 0, 32, 64, 256 and 1024 composite wait spins.
+- LocalPermitEscrowHarness and EscrowIntegrationHarness: PASS, exact oracle checks.
+- 18 mixed-cardinality logical replays and 21 sustained-flood leakage threshold replays: all exact shadow checks passed.
+- JMH parameter sweeps: zero denied events for composite and sketch cases; escrow event counts retained explicitly.
+- Full Gradle CI, Java 17 runtime, integration adapters and independent hosted-runner performance measurements are not claimed by this local validation.
