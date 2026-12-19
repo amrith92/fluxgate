@@ -18,7 +18,11 @@ and no contention-based rejection.
   before other stripes. Sketch cell addressing is precomputed outside locks and
   reused during commit. When a later lock is busy, the acquired prefix is released
   and retried twice, with ordered blocking as a progress fallback. Composite lock
-  acquisition uses bounded spinning, while direct checks retain the JDK lock.
+  acquisition uses bounded spinning before the JDK's blocking lock. Direct
+  pinned checks default to blocking acquisition; `withPinnedWaitSpins(64)`
+  is an opt-in tail-latency tuning knob (0–1024). Ordinary direct checks do not
+  spin; all spinning is disabled on single-processor JVMs. A spin may reduce
+  parking at the cost of CPU and throughput, so benchmark the deployment.
   No new failure/rejection is returned on contention.
 - Diagnostic offered-demand counting runs after the admission critical section.
   The allocation snapshot and all debt preparation/commits remain inside it.
@@ -100,7 +104,8 @@ goodput cannot be confused with downstream success. Unclassified first-time
 users still compete with indistinguishable abusive requests. No external network
 traffic or classifier is involved.
 
-JMH includes shared pinned hot, generic hot, unique, shared composition,
+JMH includes shared pinned hot (blocking and opt-in spinning), generic hot,
+unique, shared composition,
 lane composition, and explicitly partitioned worker composition. Worker and shared
 semantics are intentionally distinguished. CI compares the prior primitive
 implementation at 4 threads on the same runner, with GC allocation profiling,
