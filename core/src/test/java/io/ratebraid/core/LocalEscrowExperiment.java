@@ -111,7 +111,8 @@ public final class LocalEscrowExperiment {
             }
 
             public SynchronizationAudit audit() {
-                return audit ? new SynchronizationAudit(workers, BUDGETS.size(), mode == 2000, mode == GATED || mode == INCREMENTAL,
+                return audit ? new SynchronizationAudit(workers, BUDGETS.size(), mode == 2000,
+                        mode == GATED || mode == INCREMENTAL,
                         pools[0]::balances, pools[0]::stats, pools[0]::workerVisits) : null;
             }
         };
@@ -153,7 +154,8 @@ public final class LocalEscrowExperiment {
             }
 
             public SynchronizationAudit audit() {
-                return new SynchronizationAudit(workers, BUDGETS.size(), mode == 2000, mode == GATED || mode == INCREMENTAL,
+                return new SynchronizationAudit(workers, BUDGETS.size(), mode == 2000,
+                        mode == GATED || mode == INCREMENTAL,
                         gate::escrowBalances, gate::escrowStats, gate::escrowWorkerVisits);
             }
         };
@@ -252,7 +254,8 @@ public final class LocalEscrowExperiment {
             out.println("workers,period_ms," + columns + SynchronizationAudit.HEADER);
             int[] periods = HOLDOUT ? new int[]{25, 100, 500, 1000, 5000} : new int[]{50, 250, 2500, 10000};
             long[] seeds = HOLDOUT ? EXTRA_SEEDS : new long[]{104729, 130363, 155921, 180749, 205019};
-            int[] modes = HOLDOUT ? new int[]{1016, COALESCED, GATED, INCREMENTAL} : new int[]{1016, 2000, COALESCED, GATED, INCREMENTAL};
+            int[] modes = HOLDOUT ? new int[]{1016, COALESCED, GATED, INCREMENTAL}
+                    : new int[]{1016, 2000, COALESCED, GATED, INCREMENTAL};
             for (int n : new int[]{2, 4, 8}) {
                 for (int period : periods) {
                     var experiment = new LocalEscrowExperiment(n, period);

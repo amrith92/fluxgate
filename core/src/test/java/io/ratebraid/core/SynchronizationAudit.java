@@ -245,6 +245,7 @@ final class SynchronizationAudit {
         return "," + globalDenied + "," + shortOffers + "," + cuts + "," + warmDrops + "," + shortfall + "," + drains
                 + "," + potential + "," + K + "," + attempts + "," + bound
                 + "," + lockCalls + "," + (offers + globalLocks * bound)
-                + "," + charges + "," + exchanges + "," + resets + "," + resetCost + "," + observations + "," + visits.getAsLong();
+                + "," + charges + "," + exchanges + "," + resets + "," + resetCost + "," + observations
+                + "," + visits.getAsLong();
     }
 }
