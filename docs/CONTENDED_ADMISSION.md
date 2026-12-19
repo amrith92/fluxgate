@@ -1,6 +1,6 @@
 # Contended admission and local capacity isolation
 
-This follows the primitive-admission changes. Correctness remains a hard constraint:
+Correctness is a hard constraint:
 one atomic permit transaction, static regional ownership by default, bounded state,
 and no contention-based rejection.
 
@@ -79,9 +79,10 @@ same time; do not overlap process or worker membership. Static plans start empty
 This avoids inter-worker shared-budget serialization, but is **not** dynamically
 reclaiming escrow or equivalent to a work-conserving shared bucket. Idle workers
 can strand capacity, integer bursts may round down and every worker uses its own
-bounded ledger memory; size it accordingly. Dynamic credit borrowing/reclamation,
-lock-free multi-key transactions, and bounded incremental rebasing of generic
-ledgers require separate proofs and benchmarks.
+bounded ledger memory; size it accordingly. For optional dynamic credit
+reclamation within a single JVM, see
+[adaptive local permit escrow](LOCAL_PERMIT_ESCROW.md). Neither mode makes
+a lock-free multi-key transaction or incremental generic-rebase guarantee.
 
 ## Validation
 
@@ -91,7 +92,7 @@ ledgers require separate proofs and benchmarks.
 ./gradlew :benchmarks:jmhJar
 ```
 
-The new regression harness tests pinned/generic identity, late pinning, stale
+The regression harness tests pinned/generic identity, late pinning, stale
 timestamps, leased grant gaps, atomic branch selection, no partial debits,
 concurrent mixed entry points and overlapping lane transactions, and nested
 worker partitions. Lane replay uses the prior three-region workload, 40,000

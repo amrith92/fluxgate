@@ -1,13 +1,12 @@
 # Allocation-aware admission
 
-Performance work is stacked on the hardening change (c2da2e3), not a replacement of
-its enforcement algorithm. The same local quota ceilings, lease expiry/fencing,
-empty-start epoch, atomic composition, canonical HMAC keys and conservative debt
-ledger remain authoritative.
+The low-allocation admission paths preserve local quota ceilings, lease expiry/fencing,
+empty-start epochs, atomic composition, canonical HMAC keys and the conservative debt
+ledger.
 
 ## APIs and ownership
 
-- Existing `Ratebraid.check(RequestContext)` now runs through the compiled admission
+- `Ratebraid.check(RequestContext)` runs through the compiled admission
   plan and a gate-owned bounded pool of reusable request sessions. Allowed results
   are immutable singletons. A denied object result necessarily allocates.
 - `Ratebraid.checkNanos(RequestContext)` returns **zero for admission**, positive
@@ -34,12 +33,11 @@ ledger remain authoritative.
 
 ## Data structures
 
-The limiter's exact cache is now a fixed-size primitive four-way set-associative
-cache with repeated-miss admission and set-local LRU. It may evict a hot key earlier
-than the old object-heavy hybrid cache; correctness is independent of residency
-because every permit is mirrored in the salted debt rows. The public standalone
-HybridHotKeyCache remains available unchanged. Count observations reuse debt-row
-indices (diagnostic collisions can differ from older snapshots).
+The generic keyed ledger's exact cache is a fixed-size primitive four-way set-associative
+cache with repeated-miss admission and set-local LRU. Correctness is independent
+of residency because every permit is mirrored in the salted debt rows. The public
+standalone HybridHotKeyCache is a separate utility. Count observations reuse debt-row
+indices.
 
 Probe results and normal composite transaction targets are reused; broad
 transactions beyond 64 targets use ephemeral scratch, so an exceptional request
@@ -52,10 +50,10 @@ No unsupported lock-free or nanosecond tail-latency claim is made.
 
 CI runs the pinned baseline and candidate on the same hosted runner with the same
 one-thread workloads and GC allocation profiler, and also runs candidate four-thread
-throughput and latency sampling. New bound and scoped benchmarks are separate from
-the existing comparable cases; they include all applicable budgets. Hot repeated
-context and unique identity cases are labeled distinctly. Goodput counters confirm
-that rates are not obtained by rejecting work (the deliberately disabled budget is
+throughput and latency sampling. Bound and scoped benchmarks are separate from
+the comparable baseline cases; they include all applicable budgets. Hot repeated
+context and unique identity cases are labeled distinctly. Admission counters distinguish
+accepted work from attempted operations (the deliberately disabled budget is
 a separate denial-path benchmark).
 
 For production measurement use dedicated hardware, multiple forks, steady-state

@@ -173,7 +173,7 @@ java -jar benchmarks/build/libs/*-jmh.jar '.*EscrowAdmissionBenchmark.*' \
   The prior 12 heavy-tail, expected-profile and severe flood patterns also run
   through the actual integrated bound and compiled keyed/aggregate paths with
   migrating worker skew and the same quota/goodput gates. All traffic is synthetic.
-- JMH measures the old scalar composition, standalone fixed/reclaim/adaptive,
+- JMH measures the conventional scalar composition, standalone fixed/reclaim/adaptive,
   integrated aggregate and integrated mixed keyed composition, plus a forced
   reclaim workload. Latency and allocation profiling are distinct measurements.
 

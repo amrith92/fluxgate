@@ -6,21 +6,14 @@ compiled against Java 17 and Spring Boot 3.5.16; the validation matrix also
 exercises Boot 4.2.0. Use a currently supported Spring Boot version for new
 deployments; Spring Boot 3.5 is past its free OSS support period.
 
-The current source project name and Maven artifact prefix are provisional until
-the new public name is selected. The following example uses the source build's
-local development coordinates, not an existing Maven Central release.
-
-```sh
-./gradlew :core:publishToMavenLocal :api:publishToMavenLocal :adapters:spring-boot-starter:publishToMavenLocal
-```
+Install the starter from Maven Central:
 
 ```groovy
 repositories {
-    mavenLocal()
     mavenCentral()
 }
 dependencies {
-    implementation 'io.github.amrith92:ratebraid-spring-boot-starter:1.0.0-SNAPSHOT'
+    implementation 'io.github.amrith92:ratebraid-spring-boot-starter:1.0.0'
     // Your application already supplies the appropriate Spring Boot web stack.
 }
 ```

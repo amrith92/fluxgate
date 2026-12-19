@@ -7,28 +7,18 @@ calls it before expensive operations.
 
 ## 1. Install
 
-From a checked-out Ratebraid revision, using a JDK (not only a JRE):
-
-```sh
-./gradlew build
-./gradlew :core:publishToMavenLocal :api:publishToMavenLocal :adapters:resilience4j:publishToMavenLocal
-```
-
-The source build's default version is `1.0.0-SNAPSHOT`; for a reproducible revision use a tag
-or pin a commit and set `-PreleaseVersion=<your-version>` on all publishing tasks.
-Install all three libraries together so their published dependency coordinates agree.
+Ratebraid 1.0.0 is available from Maven Central. Use Java 17 or newer.
 
 Gradle consumer (`build.gradle`):
 
 ```groovy
 repositories {
-    mavenLocal() // development only; use your approved artifact repository in production
     mavenCentral()
 }
 dependencies {
-    implementation 'io.github.amrith92:ratebraid-api:1.0.0-SNAPSHOT'
+    implementation 'io.github.amrith92:ratebraid-api:1.0.0'
     // Optional; not needed for plain Ratebraid:
-    implementation 'io.github.amrith92:ratebraid-resilience4j:1.0.0-SNAPSHOT'
+    implementation 'io.github.amrith92:ratebraid-resilience4j:1.0.0'
 }
 ```
 
@@ -38,16 +28,27 @@ Maven consumer:
 <dependency>
   <groupId>io.github.amrith92</groupId>
   <artifactId>ratebraid-api</artifactId>
-  <version>1.0.0-SNAPSHOT</version>
+  <version>1.0.0</version>
 </dependency>
 ```
 
-These provisional coordinates refer to **locally published** artifacts, not a claim that the
-artifacts are on Maven Central. For deployment, publish the same pinned artifacts
-and POM metadata to your organization's approved Maven repository. GitHub release
-JARs are thin JARs, not standalone distributions: include their runtime
-dependencies as resolved from the Gradle build. Do not add the optional adapter
-unless you need it.
+The API artifact resolves core transitively. For Spring Boot, see the
+[optional starter](SPRING_BOOT.md). Use a dependency manager to resolve the
+runtime dependencies; the library JARs are not standalone executables.
+
+### Build from source (development)
+
+Use a full JDK and the Gradle wrapper from a pinned commit or release tag:
+
+```sh
+./gradlew build
+```
+
+For testing local changes against a consuming application, follow the
+[local publication instructions](RELEASING.md#local-verification). Local
+development coordinates are distinct from immutable releases. Add
+`mavenLocal()` to the development consumer only, and use the same
+`releaseVersion` across all locally published modules.
 
 ## 2. Declare independent limits
 

@@ -40,10 +40,11 @@ has no dependency on the agent at compile time: it loads the upstream classes on
 when profiling a measurement in a fork. It verifies VMStructs and compiled-method
 tracking, resets the CPU counters per window, stops sampling before capturing,
 and closes each recording before analysis. The CLI comes from the same distribution
-as the agent. For the direct JMH options, after `./gradlew :benchmarks:jmhJar`:
+as the agent. For the direct JMH options, after `./gradlew :benchmarks:clean :benchmarks:jmhJar`:
 
 ```bash
-java -jar benchmarks/build/libs/benchmarks-0.1.0-jmh.jar \
+JMH_JAR=$(find benchmarks/build/libs -name '*-jmh.jar' -print -quit)
+java -jar "$JMH_JAR" \
   '.*EscrowAdmissionBenchmark.integratedMixed$' \
   -f 1 -t 4 -wi 3 -w 5s -i 2 -r 5s -bm thrpt -tu s -foe true \
   -jvmArgsAppend '-javaagent:/tmp/instructive-src/cli/build/instructive/lib/agent.jar --enable-native-access=ALL-UNNAMED' \

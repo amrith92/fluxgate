@@ -1,119 +1,81 @@
-> For the hardened engine, promotionPrecision is a legacy alias for promotion recall@K.
-> meanTierBRelativeError is unavailable (null/NaN): cumulative attempts cannot be compared
-> with accepted observations in a rotating window. Use the reference invariant harness
-> and a matched-window workload for accuracy. New measurements must precede performance claims.
+# Ratebraid benchmarks
 
-Ratebraid benchmarks
-===================
+The JMH module measures local admission paths. Treat throughput as attempted
+operations unless the associated admission counters show successful work.
+Use matching workloads, JVM settings, CPU allocation and forks when comparing
+implementations. Hosted CI smoke runs check for regressions, not production SLOs.
 
-Purpose
--------
-This module contains a small set of JMH micro-benchmarks that exercise the Ratebraid limiter
-hot/cold paths. The harness is designed to be:
+## Build and select workloads
 
-- Deterministic (seeded RNG) so runs are repeatable.
-- Configurable via `@Param` fields so you can sweep sketch/shard/hot-keys sizes.
-- Able to run an optional verification mode that keeps exact counts (for computing
-  promotion precision and tier-B approximation error).
-
-What is measured
-----------------
-The JMH benchmarks exercise two main paths:
-
-- `allowHotPath` — requests sampled from a small "hot" subset (stress promotions / hot path).
-- `blockColdPath` — requests sampled from the larger cold keyspace (miss/insert path).
-
-Benchmarks use JMH `Mode.SampleTime` (latency samples) and `Mode.Throughput` (ops/sec). The
-`collectStats()` tearDown prints a minimal summary (heap usage) and, when verification is
-enabled, the ground-truth top-K keys.
-
-Key knobs (params)
--------------------
-The benchmark exposes several `@Param` fields you can set at runtime with `-p`:
-
-- `sketchDepth` (int) — depth of the CountMinLog sketch. Default: 4
-- `sketchBuckets` (int) — width/buckets of the sketch. Default: 512
-- `shardCapacity` (int) — Tier A shard capacity for the hybrid hot-key cache. Default: 128
-- `hotFraction` (double) — fraction of the key-space that is considered "hot". Default: 0.01
-- `keySpace` (int) — number of unique keys in the workload. Default: 10000
-- `seed` (string / long) — RNG seed for deterministic runs. Default: `123456`
-- `verify` (boolean string) — when `true` the harness keeps an exact counter map and prints
-  top-K ground truth at the end. Default: `false` (recommended for high-throughput runs)
-
-How to build
-------------
-From the repository root:
+From a pinned checkout with a full JDK:
 
 ```bash
-./gradlew :benchmarks:jmhJar
+./gradlew :benchmarks:clean :benchmarks:jmhJar
+JMH_JAR=$(find benchmarks/build/libs -name '*-jmh.jar' -print -quit)
+java -jar "$JMH_JAR" -l
 ```
 
-This creates a JMH runnable Jar under `benchmarks/build/libs/` (name will include the
-version, e.g. `benchmarks-0.1.0-jmh.jar`).
+| Benchmark | Scope |
+| --- | --- |
+| `AdmissionPathBenchmark` | Hot-key, unique-key, facade, bound, composite, scoped and lane admission. |
+| `EscrowAdmissionBenchmark` | Shared, fixed and adaptive worker-local credits, integrated mixed transactions and forced reclaim. |
+| `RatebraidLimiterBenchmark.hot`, `.cold` | Seeded hot/cold grouped workloads, optional promotion verification. |
+| `TinyLfuCacheBenchmark` | Standalone cache microbenchmarks; not the limiter's admission cost. |
 
-Quick run examples
-------------------
-- Latency/throughput run (verify disabled):
+### Throughput and allocation
 
 ```bash
-java -jar benchmarks/build/libs/benchmarks-0.1.0-jmh.jar \
-  -wi 5 -i 5 -f 2 -t 4 \
-  -p verify=false \
-  -p seed=123456 \
-  -p keySpace=10000 \
-  -p hotFraction=0.01 \
-  -p sketchDepth=4 -p sketchBuckets=512 -p shardCapacity=128
+mkdir -p benchmarks/results
+java -jar "$JMH_JAR" '.*AdmissionPathBenchmark\.(boundHot|boundUnique|boundComposite)$' \
+  -bm thrpt -tu s -f 3 -wi 5 -i 5 -w 5s -r 5s -t 4 -prof gc \
+  -rf json -rff benchmarks/results/admission-throughput.json
 ```
 
-- Run with verification (collect exact counts, prints top-K ground truth). This costs CPU
-  and memory, so use it for correctness/precision experiments (not raw throughput):
+### Latency under contention
 
 ```bash
-java -jar benchmarks/build/libs/benchmarks-0.1.0-jmh.jar \
-  -wi 3 -i 3 -f 1 -t 2 \
-  -p verify=true \
-  -p seed=123456 \
-  -p keySpace=20000 \
-  -p hotFraction=0.01
+java -jar "$JMH_JAR" '.*AdmissionPathBenchmark\.(boundHot|boundUnique|boundComposite)$' \
+  -bm sample -tu ns -f 3 -wi 5 -i 5 -w 5s -r 5s -t 4 -prof gc \
+  -rf json -rff benchmarks/results/admission-latency.json
 ```
 
-How to evaluate your goals
---------------------------
-Your targets (latency p99, throughput ops/sec, memory, promotion precision, tier-B error,
-adaptive convergence) require collecting and post-processing different outputs:
+Repeat with realistic thread counts, key churn and quota settings. Use the
+sample-mode percentiles reported by JMH, not percentiles of raw per-iteration
+throughput scores. Inspect admitted and denied operations, allocation/op, GC
+and memory. The deliberately disabled path is a denial benchmark, not a goodput
+baseline. Compare fixed partitions and shared/escrow paths only with their
+capacity semantics in mind.
 
-- Latency (p99): use `Mode.SampleTime` samples from JMH. JMH provides sample statistics in
-  the report; if you need more accurate percentile computation export samples with
-  `-rff <file>` or use the JMH JSON output (`-on newfile.json`) and compute percentiles.
+## Seeded verification
 
-- Throughput (ops/sec): use `Mode.Throughput` and the reported `ops/s` from JMH.
-  Increase `-t`/`-threads` to exercise throughput scaling.
+The grouped hot/cold workloads expose `sketchDepth` (4), `sketchBuckets` (512),
+`shardCapacity` (128), `hotFraction` (0.01), `keySpace` (10000), `seed` (123456)
+and `verify` (false) parameters. Verification adds exact-count tracking overhead;
+do not compare its timing with uninstrumented admission.
 
-- Memory: Runtime heap usage is printed (rough). For rigorous measurement use JVM tools
-  (JFR, jcmd, jmap, or `-Xlog:gc*` + `jstat`) and run a long prefill (e.g. 10M unique
-  keys) to capture steady-state heap usage.
+```bash
+java -jar "$JMH_JAR" '.*RatebraidLimiterBenchmark\.(hot|cold)$' \
+  -bm sample -tu ns -f 1 -wi 3 -i 3 -t 2 \
+  -p verify=true -p seed=123456 -p keySpace=20000 -p hotFraction=0.01
+```
 
-- Promotion precision: enable `verify=true` and either:
-  - Extend `collectStats()` (or add a small post-processing script) to query the limiter
-    for which keys are currently "hot" and compare against the ground-truth top-K.
-  - Or run the benchmark with `verify=true` and add a small driver that calls the limiter
-    `isHot(key)` (see next steps) to compute true-positive / false-positive rates.
+The legacy log field `promotionPrecision` measures recall@K, not precision.
+`meanTierBRelativeError` is unavailable in current verification runs; cumulative
+attempts cannot be compared with accepted observations in a rotating window.
+Use the invariant harness and a matched-window reference workload for accuracy.
+The existing `run-verify.sh` driver and analysis tools retain support for pinned
+historical comparison artifacts; keep those results separate from current evidence.
 
-- Tier-B error: with `verify=true` compute CountMinLogSketch estimates for top-K keys and
-  compare them to exact counts. Report mean/median/95th relative error.
+## Deterministic correctness and replay
 
-- Adaptive convergence: run multiple independent seeds (set `-p seed=...`), collect the
-  adaptive state or final promoted counts, and compute variance across instances.
+```bash
+./gradlew :core:test :core:trafficShapeExperiment :core:admissionLaneExperiment :core:localEscrowExperiment
+```
 
-Notes
------
-- `verify=true` changes the execution profile (adds synchronization and maps) so use it only
-  for correctness runs, not for raw throughput or low-latency measurements.
-- For sub-microsecond p99 numbers you must run on isolated, dedicated hardware and tune the
-  JMH options (`-wi`, `-i`, `-f`, `-t`) and JVM flags. Use `-XX:+UnlockDiagnosticVMOptions -XX:+DebugNonSafepoints`
-  to get more consistent stack traces/profiling if required.
+See [traffic-shape experiments](../docs/TRAFFIC_SHAPES.md),
+[contended admission](../docs/CONTENDED_ADMISSION.md) and
+[local permit escrow](../docs/LOCAL_PERMIT_ESCROW.md) for workload definitions and
+acceptance gates. Replay uses logical workloads and does not measure end-to-end
+downstream success.
 
-## Optional instruction profiling
-
-Use the [Instructive integration](../docs/PROFILING.md) to record and decode JMH
-measurement windows without adding a production dependency.
+For CPU instruction hotspots, use the [optional Instructive integration](../docs/PROFILING.md).

@@ -71,7 +71,7 @@ jobs:
           [[ "$RELEASE_GROUP" =~ ^[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)+$ ]]
           [[ "$RELEASE_ARTIFACT_PREFIX" =~ ^[a-z0-9][a-z0-9-]*$ ]]
           [[ "$RELEASE_ARTIFACT_PREFIX" == ratebraid ]] || { echo "Set RELEASE_ARTIFACT_PREFIX=ratebraid"; exit 1; }
-          [[ "$GITHUB_REPOSITORY" == amrith92/ratebraid ]] || { echo "Rename the repository before publishing"; exit 1; }
+          [[ "$GITHUB_REPOSITORY" == amrith92/ratebraid ]] || { echo "Publishing requires amrith92/ratebraid"; exit 1; }
           git fetch origin main
           [[ "$(git rev-parse origin/main)" == "$GITHUB_SHA" ]] || { echo "Main advanced; rerun on latest main"; exit 1; }
           if git ls-remote --exit-code --tags origin "refs/tags/v$RELEASE_VERSION" >/dev/null; then

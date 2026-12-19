@@ -3,12 +3,12 @@
 The optional `ratebraid-resilience4j` library targets Java 17+ and Resilience4j
 2.3.0. It uses the actual Resilience4j checked functional interfaces as well as
 standard Java interfaces. No Resilience4j dependency is added to core or API.
-Install from the [source-build instructions](GETTING_STARTED.md); to use Retry,
+Install from Maven Central (see [getting started](GETTING_STARTED.md)); to use Retry,
 CircuitBreaker or Bulkhead, add those Resilience4j modules at the same version.
 
 ```groovy
 dependencies {
-    implementation 'io.github.amrith92:ratebraid-resilience4j:1.0.0-SNAPSHOT'
+    implementation 'io.github.amrith92:ratebraid-resilience4j:1.0.0'
     implementation 'io.github.resilience4j:resilience4j-circuitbreaker:2.3.0'
     implementation 'io.github.resilience4j:resilience4j-retry:2.3.0'
     implementation 'io.github.resilience4j:resilience4j-bulkhead:2.3.0'

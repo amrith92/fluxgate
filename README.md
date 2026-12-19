@@ -4,15 +4,21 @@ Ratebraid is an embedded Java 17+ rate limiter for high-cardinality traffic. It 
 a bounded exact hot-key cache with a conservative approximate debt ledger for the long tail.
 Decisions are local to the JVM: no network or external datastore is required.
 
-Previously developed as FluxGate; Ratebraid is the new name before the first
-public stable release. See the [rename and migration guide](docs/RENAME.md)
-for development-snapshot compatibility and planned Maven coordinates.
+Install version 1.0.0 from Maven Central:
+
+```groovy
+dependencies {
+    implementation 'io.github.amrith92:ratebraid-api:1.0.0'
+}
+```
+
+See the [getting started guide](docs/GETTING_STARTED.md) and the [stable release](https://github.com/amrith92/ratebraid/releases/tag/v1.0.0).
 
 ## Documentation
 
 | Guide | Start here for |
 | --- | --- |
-| [Getting started](docs/GETTING_STARTED.md) | Installation from source, Java integration, runnable examples |
+| [Getting started](docs/GETTING_STARTED.md) | Maven Central installation, Java integration, runnable examples |
 | [Policy reference](docs/POLICY_REFERENCE.md) | YAML fields, matchers, independent keys and traffic-class reservations |
 | [Production operations](docs/PRODUCTION_GUIDE.md) | Deployment modes, trusted metadata, rollout, metrics, troubleshooting |
 | [Spring Boot starter](docs/SPRING_BOOT.md) | Opt-in auto-configuration and MVC admission |
@@ -193,7 +199,7 @@ Use `checkNanos(context)` to avoid allocating a denial result (zero means allowe
 positive values specify retry nanoseconds). A worker-owned admission session
 can reuse scratch across requests. Trusted integrations with precomputed canonical
 budget keys can bind budgets once and transactionally check a reusable batch.
-See [allocation-aware admission](docs/PERFORMANCE_PLAN.md) for the ownership contract,
+See [allocation-aware admission](docs/ALLOCATION_AWARE_ADMISSION.md) for the ownership contract,
 trade-offs, and benchmark procedure.
 
 ### Optional adaptive local escrow
@@ -227,6 +233,4 @@ Modules: `core` (engine and policy compilation), `api` (facade), `adapters:resil
 `adapters:spring-boot-starter` (optional Spring Boot MVC and non-web auto-configuration), `examples`, `benchmarks`, and `test`.
 
 See [algorithmic design](docs/ALGORITHMIC_DESIGN.md), [tuning](docs/TUNING_GUIDE.md),
-[examples](docs/EXAMPLES.md), and the [hardening audit](docs/HARDENING_AUDIT.md).
-The [historical benchmark report](docs/BENCHMARK_REPORT.md) predates the new enforcement
-algorithm and must not be used as its performance or accuracy evidence.
+[examples](docs/EXAMPLES.md), and [benchmark reproduction](benchmarks/README.md).
