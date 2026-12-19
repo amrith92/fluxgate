@@ -33,6 +33,7 @@ See the [getting started guide](docs/GETTING_STARTED.md) and the [stable release
 | [Algorithm and guarantees](docs/ALGORITHMIC_DESIGN.md) | Safety envelope, high-cardinality state and quota boundaries |
 | [Benchmark visualizations](docs/BENCHMARKS.md) | Measured safety, cardinality, goodput, overhead and escrow trade-offs |
 | [Optional instruction profiling](docs/PROFILING.md) | Investigating JVM instruction hotspots |
+| [Formal verification](docs/FORMAL_VERIFICATION.md) | Conservation laws, Lean proofs and bounded TLA+ models |
 
 ## Guarantees and limits
 

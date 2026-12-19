@@ -1,0 +1,6 @@
+name = "ratebraid-formal"
+version = "0.1.0"
+defaultTargets = ["RatebraidFormal"]
+
+[[lean_lib]]
+name = "RatebraidFormal"
