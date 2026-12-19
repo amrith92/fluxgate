@@ -1,0 +1,22 @@
+title: Ratebraid
+description: Embedded, bounded-state admission control for high-cardinality Java services.
+url: https://amrith92.github.io
+baseurl: /ratebraid
+repository: amrith92/ratebraid
+theme: minima
+markdown: kramdown
+plugins:
+  - jekyll-relative-links
+  - jekyll-seo-tag
+relative_links:
+  enabled: true
+  collections: true
+header_pages:
+  - GETTING_STARTED.md
+  - POLICY_REFERENCE.md
+  - PRODUCTION_GUIDE.md
+  - SPRING_BOOT.md
+  - RESILIENCE4J.md
+  - TUNING_GUIDE.md
+exclude:
+  - README.md
